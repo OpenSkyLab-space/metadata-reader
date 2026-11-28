@@ -97,8 +97,11 @@ let shaQ = Promise.resolve();
 function shaOf(e) { shaQ = shaQ.then(() => shaOne(e)); return shaQ; }
 async function shaOne(e) {
   if (e.sha || !(e.bytes || e.blob) || !(globalThis.crypto && crypto.subtle)) return;
-  try { const h = await crypto.subtle.digest("SHA-256", e.bytes || await e.blob.arrayBuffer()); e.sha = hex(h); if (e === cur() && (st.tab === "osl" || st.tab === "ov")) { if (st.tab === "osl") renderOSL(); else { const el = $("#shaOut"); if (el) el.textContent = e.sha.slice(0, 16) + "…"; } } } catch (x) { /* not available */ }
+  try { const h = await crypto.subtle.digest("SHA-256", e.bytes || await e.blob.arrayBuffer()); e.sha = hex(h); if (e !== cur() && st.tab === "osl" && e.res && e.res.summary && e.res.summary.thermal) ttRefresh(); else if (e === cur() && (st.tab === "osl" || st.tab === "ov")) { if (st.tab === "osl") renderOSL(); else { const el = $("#shaOut"); if (el) el.textContent = e.sha.slice(0, 16) + "…"; } } } catch (x) { /* not available */ }
 }
+// the conversion card is redrawn alone (at most every 0.4 s) while the hashes of the other thermal files arrive
+let ttTimer = null;
+function ttRefresh() { if (ttTimer) return; ttTimer = setTimeout(() => { ttTimer = null; const el = $("#ttBox"); if (el && st.tab === "osl") el.outerHTML = ttBox() || "<section id=\"ttBox\"></section>"; }, 400); }
 function loadSample(k) {
   if (k === "flight") { for (const f of st.files.filter(f => f.sample)) dropEntry(f); st.files = st.files.filter(f => !f.sample); st.cur = -1; addEntries(Object.keys(FLIGHT).map(n => ({ name: n, bytes: b64(FLIGHT[n]), label: t("smpFlight") })), false).then(() => { setTab("batch"); }); return; }
   const s = SAMPLES[k]; if (!s) return;
@@ -481,9 +484,9 @@ function cardRad(e) {
   const S = e.res.summary;
   if (S.thermal) {
     const p = S.thermal.parts || {}, bd = S.thermal.band, k = S.thermal.kind || "";
-    const note = k === "ThermoTIFF" ? "thermalNoteTt" : /^temperature TIFF/.test(k) ? "thermalNoteConv" : /^radiometric TIFF/.test(k) ? "thermalNoteCam" : /raw counts/.test(k) ? "thermalNoteRaw" : /^thermal TIFF, 16-bit/.test(k) ? (bd && bd.wrap ? "thermalNoteWrap" : "thermalNote16") : "thermalNote", tr = S.thermal.tempRange;
+    const note = k === "ThermoTIFF" ? (S.thermal.thermotiff.contract ? "thermalNoteTtC" : "thermalNoteTt") : S.thermal.thermotiff ? "thermalNoteContract" : /^temperature TIFF/.test(k) ? "thermalNoteConv" : k === "DJI R-JPEG" ? "thermalNoteDji" : /^radiometric TIFF/.test(k) ? "thermalNoteCam" : /raw counts/.test(k) ? "thermalNoteRaw" : /^thermal TIFF, 16-bit/.test(k) ? (bd && bd.wrap ? "thermalNoteWrap" : "thermalNote16") : "thermalNote", tr = S.thermal.tempRange;
     return '<article class="card"><h3>' + esc(t("cThermal")) + "</h3>" + kv([[t("kKind"), esc(S.thermal.kind)], bd ? [t("kValues"), esc(dec(String(+bd.min.toFixed(3)) + " … " + String(+bd.max.toFixed(3)) + (bd.mean != null ? " (" + t("kMean") + " " + (+bd.mean.toFixed(3)) + ")" : "")) + (bd.kind === "float32" ? "" : " (" + bd.kind + ")"))] : null, tr ? [t("kTempRange"), esc(dec((+tr[0].toFixed(2)) + " … " + (+tr[1].toFixed(2)) + " °C" + (tr[2] != null ? " (" + t("kMean") + " " + (+tr[2].toFixed(2)) + ")" : "")))] : null, p.app3 ? ["APP3 ThermalData", fmtBytes(p.app3)] : null, p.app4 ? ["APP4 ThermalParams", fmtBytes(p.app4)] : null, p.app5 ? ["APP5 ThermalCalibration", fmtBytes(p.app5)] : null, p.flir ? ["APP1 FLIR", String(p.flir)] : null]) +
-      '<p class="callout' + (note === "thermalNoteTt" ? "" : " w") + '">' + t(note) + "</p></article>";
+      '<p class="callout' + (/^thermalNote(Tt|TtC|Contract)$/.test(note) ? "" : " w") + '">' + t(note) + "</p></article>";
   }
   if (!S.band && !S.irradiance) return "";
   const b = S.band || {}, ir = S.irradiance;
@@ -666,9 +669,10 @@ function oslRules(e, B) {
     if (S.band && S.band.wl > 3000 && S.band.fwhm) D("thermal.spectral_range", [+((S.band.wl - S.band.fwhm / 2) / 1000).toFixed(2), +((S.band.wl + S.band.fwhm / 2) / 1000).toFixed(2)], "XMP:Camera:CentralWavelength, WavelengthFWHM", "nSpecRange");
     if (TT) {
       const p = {}; for (const [k, v] of Object.entries(TT.params)) if (v != null) p[k] = v;
-      F("processing.thermal_settings", Object.assign({ method: "DJI Thermal SDK, raw values to temperature (degrees Celsius)" }, p, TT.source ? { source_image: TT.source } : {}), "EXIF:IFD0:ImageDescription", "nTtSet");
-      F("processing.atmospheric_model", "DJI Thermal SDK built-in correction (method not published; inputs: object distance, relative humidity, ambient and reflected temperature)", "EXIF:IFD0:ImageDescription", "nTtAtm");
-      F("processing.software", [{ name: "ThermoTIFF", version: TT.version || "" }, { name: "DJI Thermal SDK", version: TT.sdk_api ? "API " + TT.sdk_api : "" }], "EXIF:IFD0:Software, ImageDescription", "nTtSw");
+      const ts = Object.assign({ method: OSLFlight.THERMAL_METHOD }, p, TT.param_source ? { parameter_source: TT.param_source } : {}, TT.ranges ? { parameter_ranges: TT.ranges } : {}, TT.source ? { source_image: TT.source } : {}, TT.source_sha256 ? { source_sha256: TT.source_sha256 } : {}, TT.contract ? { thermal_conversion_contract: TT.contract } : {});
+      F("processing.thermal_settings", ts, T0.paramsSrc || "EXIF:IFD0:ImageDescription", TT.contract ? (TT.param_source ? "nTtSetC" : "nTtSetC0") : "nTtSet");
+      F("processing.atmospheric_model", "DJI Thermal SDK built-in correction (method not published; inputs: object distance, relative humidity, ambient and reflected temperature)", T0.paramsSrc || "EXIF:IFD0:ImageDescription", "nTtAtm");
+      F("processing.software", [{ name: TT.converter || "ThermoTIFF", version: TT.version || "" }, { name: "DJI Thermal SDK", version: TT.sdk_api ? "API " + TT.sdk_api : "" }], "EXIF:IFD0:Software, " + (TT.contract ? "GDALMetadata" : "ImageDescription"), TT.contract ? "nTtSwC" : "nTtSw");
     }
   }
   /* mission (from all loaded files) */
@@ -780,7 +784,7 @@ function renderOSL() {
   const bhtml = blocks.map(b => { const rs = vis.filter(r => r.block === b && filt(r)); if (!rs.length) return ""; const c2 = {}; for (const r of vis.filter(r => r.block === b)) c2[r.st] = (c2[r.st] || 0) + 1; return '<details class="grp blk"' + (st.open["osl:" + b] != null ? (st.open["osl:" + b] ? " open" : "") : (/^(sensor|geometry|mission|multispectral|thermal|environment)$/.test(b) ? " open" : "")) + ' data-o="osl:' + b + '"><summary>' + esc(b) + " <small>" + esc(T[L].blk[b] || "") + '</small><span class="minis">' + ["file", "derived", "log", "missing", "na", "notapp"].filter(k => c2[k]).map(k => '<span class="chip mini s-' + k + '" title="' + esc(t("st_" + k)) + '"><i aria-hidden="true">' + ST_ICON[k] + '</i><span class="sr">' + esc(t("st_" + k)) + ": </span>" + c2[k] + "</span>").join("") + '</span></summary><div class="tw"><table class="ot">' + head(false) + "<tbody>" + rs.map(r => row(r, false)).join("") + "</tbody></table></div></details>"; }).join("");
   const pname = t("prof_" + st.profile);
   P.innerHTML = '<div class="toolbar"><div class="tg"><span class="tl" aria-hidden="true">' + esc(t("profL")) + '</span><div class="seg" role="group" aria-label="' + esc(t("profAria")) + '">' + ["C", "Q", "F"].map(k => '<button data-prof="' + k + '" aria-pressed="' + (st.profile === k) + '">' + esc(t("prof_" + k)) + "</button>").join("") + '</div></div><div class="tg"><span class="tl" aria-hidden="true">' + esc(t("showL")) + '</span><div class="seg" role="group" aria-label="' + esc(t("filtAria")) + '">' + ["all", "have", "miss"].map(k => '<button data-of="' + k + '" aria-pressed="' + (st.oslF === k) + '">' + esc(t("of_" + k)) + "</button>").join("") + "</div></div></div>" +
-    '<p class="sumtxt">' + t("sumTxt", pname, cnt.file + cnt.derived + cnt.log, tot, cnt.file, cnt.derived, cnt.missing, cnt.na, cnt.log) + '</p><div class="sumbar" role="img" aria-label="' + esc(t("sumAria")) + '">' + bar + '</div><div class="legend">' + ["file", "derived", "log", "missing", "na", "notapp"].filter(k => k !== "log" || cnt.log).map(k => stChip(k) + " " + cnt[k]).join(" ") + "</div>" + logCallout(rows) +
+    '<p class="sumtxt">' + t("sumTxt", pname, cnt.file + cnt.derived + cnt.log, tot, cnt.file, cnt.derived, cnt.missing, cnt.na, cnt.log) + '</p><div class="sumbar" role="img" aria-label="' + esc(t("sumAria")) + '">' + bar + '</div><div class="legend">' + ["file", "derived", "log", "missing", "na", "notapp"].filter(k => k !== "log" || cnt.log).map(k => stChip(k) + " " + cnt[k]).join(" ") + "</div>" + logCallout(rows) + ttBox() +
     '<p class="note small">' + t("oslIntro", B_n()) + "</p>" + wxBox() +
     '<h3 class="sub">' + esc(t("ilH")) + '</h3><p class="note small">' + t("ilNote") + '</p><div class="tw"><table class="ot il">' + head(true) + "<tbody>" + il.map(r => row(r, true)).join("") + '</tbody></table></div><div class="toolbar"><button class="btn small" id="x-il1">' + esc(t("expIl1")) + "</button></div>" +
     '<h3 class="sub">' + esc(t("mjH")) + '</h3><p class="note small">' + esc(t("mjNote")) + "</p>" + bhtml + exportBox();
@@ -794,6 +798,57 @@ function logCallout(rows) {
   if (!nLog) return '<div class="callout ok"><p>' + pjTxt.trim() + "</p></div>";
   const lg = rows.filter(r => r.st === "log" && !/^nProc/.test(r.note || "")), same = lg.filter(r => r.cmp === "same").length, diff = lg.filter(r => r.cmp === "differ"), im = FS.O.images[cur() ? cur().name : ""];
   return '<div class="callout ok"><p>' + t("logUsed", lg.length, nLog, same, diff.length) + (im ? " " + esc(t("logMatched", im.log, im.n)) : FS.imgs.length ? " " + esc(t("logNoMatch")) : "") + (diff.length ? '<br><small>' + esc(t("cmpDiffer")) + ": " + esc(diff.map(r => r.field).join(", ")) + "</small>" : "") + pjTxt + "</p></div>";
+}
+/* ---------------------------------------------------------------- thermal conversion (docs/thermal_conversion_contract.md)
+   Pairs each loaded temperature TIFF with the loaded R-JPEG it was converted from: by the SHA-256 the TIFF, the conversion log or the record gives
+   for the source, else by file name (stem). Unpaired files on either side are listed, so a missing TIFF or a TIFF without its R-JPEG shows. */
+const TT_KEYS = ["emissivity", "object_distance_m", "relative_humidity_pct", "reflected_temperature_c", "ambient_temperature_c"];
+const stemOf = n => String(n || "").replace(/\.[^.]*$/, "").toLowerCase();
+function ttPairs() {
+  const all = st.files.filter(f => f.res && f.res.summary && f.res.summary.thermal);
+  const rj = all.filter(f => f.res.summary.thermal.kind === "DJI R-JPEG"), tf = all.filter(f => f.res.summary.thermal.thermotiff);
+  const PR = OSLFlight.procRecord((st.logs || []).filter(l => l.L).map(l => l.L)).find(r => r.source === "thermotiff") || null;
+  const recOf = n => PR ? PR.files.find(x => stemOf(x.output) === stemOf(n)) || PR.files.find(x => stemOf(x.source) === stemOf(n)) || null : null;
+  const used = new Set(), pairs = [];
+  for (const t0 of tf) {
+    const X = t0.res.summary.thermal.thermotiff, R = recOf(t0.name), want = X.source_sha256 || (R && R.source_sha256) || null;
+    let src = want ? rj.find(f => f.sha === want) : null, match = src ? "sha256" : null;
+    if (!src) { const nm = stemOf(X.source || (R && R.source) || t0.name); src = rj.find(f => !used.has(f) && stemOf(f.name) === nm) || null; if (src) match = "file_name"; }
+    if (src) used.add(src);
+    // verified: the source hash recorded at conversion equals the loaded R-JPEG; the output hash in the log or record equals the loaded TIFF
+    const srcOk = want && src && src.sha ? src.sha === want : null, outWant = R && R.output_sha256, outOk = outWant && t0.sha ? t0.sha === outWant : null;
+    pairs.push({ tiff: t0, src, match, want, srcOk, outWant, outOk, rec: R, X });
+  }
+  return { pairs, lone: rj.filter(f => !used.has(f)), rj, tf, PR };
+}
+// provenance: each TIFF derived from its R-JPEG, with how the pair was found and whether the hashes recorded at conversion match the loaded files
+function ttDerivations(Z, imgId) {
+  const ref = f => imgId.get(f) || { file: f.name, sha256: f.sha || null };
+  return Z.pairs.map(p => ({ entity: ref(p.tiff), was_derived_from: p.src ? ref(p.src) : { file: p.X.source || (p.rec && p.rec.source) || null, loaded: false }, matched_by: p.match || "none",
+    source_sha256_recorded: p.want || null, source_sha256_verified: p.srcOk, output_sha256_recorded: p.outWant || null, output_sha256_verified: p.outOk }));
+}
+function ttBox() {
+  const e = cur(), th = e && e.res && e.res.summary && e.res.summary.thermal; if (!th) return "";
+  const Z = ttPairs(); if (!Z.tf.length) return "";
+  const lim = OSLFlight.THERMAL_LIMITS || [], n2 = v => v == null ? "–" : String(+(+v).toFixed(3));
+  const shaChip = p => { const c = [p.srcOk, p.outOk].filter(v => v != null);
+    if (!p.want && !p.outWant) return chip("s-na", "–", t("ttNoHash"));
+    if (c.some(v => v === false)) return chip("s-missing", "≠", t("ttHashDiff"));
+    if (c.length && c.every(Boolean)) return chip("s-file", "✓", t("ttHashOk"));
+    return chip("s-na", "…", t("ttHashWait")); };
+  const rows = Z.pairs.slice(0, 60).map(p => {
+    const C = p.src ? p.src.res.summary.thermal.params || {} : {}, V = Object.assign({}, p.X.params, p.rec ? p.rec.params : {}), PS = Object.assign({}, Z.PR && Z.PR.processing.thermal_settings && Z.PR.processing.thermal_settings.parameter_source || {}, p.X.param_source || {}, p.rec && p.rec.param_source || {});
+    const par = TT_KEYS.filter(k => V[k] != null || C[k] != null).map(k => { const d = C[k] != null && V[k] != null && Math.abs(C[k] - V[k]) > 1e-6;
+      return '<span class="' + (d ? "ttd" : "") + '">' + esc(t("ttP_" + k)) + " " + esc(dec(n2(V[k]))) + (C[k] != null ? " (" + esc(t("ttCam")) + " " + esc(dec(n2(C[k]))) + ")" : "") + (PS[k] ? " <small>" + esc(t("ttS_" + PS[k]) || PS[k]) + "</small>" : "") + "</span>"; }).join("<br>");
+    const b = p.tiff.res.summary.thermal.band, cl = (p.rec && p.rec.clipped && p.rec.clipped.length ? p.rec.clipped : b ? [b.min, b.max].filter(v => lim.includes(+(+v).toFixed(3))) : []);
+    const S1 = p.src ? p.src.res.summary : null, S2 = p.tiff.res.summary, lost = S1 ? [["ttL_pos", S1.lat != null && S2.lat == null], ["ttL_time", (S1.utc || S1.localTime) && !(S2.utc || S2.localTime)], ["ttL_alt", S1.altRel != null && S2.altRel == null], ["ttL_gimbal", !!S1.gimbal && !S2.gimbal], ["ttL_rtk", !!S1.rtk && !S2.rtk], ["ttL_serial", !!S1.serial && !S2.serial]].filter(x => x[1]).map(x => t(x[0])) : [];
+    return '<tr' + (p.tiff === e || p.src === e ? ' class="hl"' : "") + '><td>' + esc(p.src ? p.src.name : (p.X.source || "–")) + (p.src ? "" : " <small>" + esc(t("ttNotLoaded")) + "</small>") + "</td><td>" + esc(p.tiff.name) + "</td><td>" + shaChip(p) + (p.match ? "<br><small>" + esc(t(p.match === "sha256" ? "ttBySha" : "ttByName")) + "</small>" : "") + "</td><td class=\"small\">" + (par || "–") + "</td><td>" + (cl.length ? chip("s-missing", "!", cl.map(v => dec(n2(v)) + " °C").join(", ")) : "–") + "</td><td class=\"small\">" + (lost.length ? esc(lost.join(", ")) : S1 ? "–" : "") + "</td></tr>";
+  }).join("");
+  const vOf = p => [p.srcOk, p.outOk].filter(v => v != null), nOk = Z.pairs.filter(p => vOf(p).length && vOf(p).every(Boolean)).length, nBad = Z.pairs.filter(p => p.srcOk === false || p.outOk === false).length, conv = Z.tf[0].res.summary.thermal.thermotiff;
+  return '<section id="ttBox"><h3 class="sub">' + esc(t("ttH")) + '</h3><p class="note small">' + t("ttIntro", Z.pairs.length, Z.pairs.filter(p => p.src).length, nOk, nBad, Z.lone.length, esc(conv.converter + (conv.version ? " " + conv.version : "")), conv.contract || "") + "</p>" +
+    (Z.lone.length ? '<p class="note small">' + esc(t("ttLone")) + ": " + esc(Z.lone.slice(0, 12).map(f => f.name).join(", ") + (Z.lone.length > 12 ? " …" : "")) + "</p>" : "") +
+    '<div class="tw"><table class="bt cv"><thead><tr><th>R-JPEG</th><th>TIFF</th><th>SHA-256</th><th>' + esc(t("ttThPar")) + "</th><th>" + esc(t("ttThClip")) + "</th><th>" + esc(t("ttThLost")) + "</th></tr></thead><tbody>" + rows + "</tbody></table></div>" +
+    (Z.pairs.length > 60 ? '<p class="note small">' + esc(t("ttMore", Z.pairs.length - 60)) + "</p>" : "") + "</section>";
 }
 function exportBox() {
   const F = batchFiles(); if (!F.length) return "";
@@ -1009,7 +1064,7 @@ function metaBuild(F) {
   const PR = OSLFlight.procRecord((st.logs || []).filter(l => l.L).map(l => l.L));
   if (PR.length) {
     const SRCS = { p4d: { software: "software/projectVersion", steps: "options: steps switched on and their settings", photogrammetry_settings: "options/initial, cameras/rig", adjustment_quality: "inputs: images (enabled, accuracyXY/Z), gcps; options/ortho/meanResolution", output_crs: "inputs/coordinateSystems/output" },
-      thermotiff: { software: "software (processing_record.json) or dji_api_version (conversion_log.csv)", steps: "the conversion run: parameters, image counts", thermal_settings: "parameters of the conversion (distance, humidity, emissivity, reflection, ambient) and their source", atmospheric_model: "DJI Thermal SDK, the converter ThermoTIFF uses", photogrammetry_settings: "not applicable", adjustment_quality: "not applicable" },
+      thermotiff: { software: "software (processing_record.json) or converter and dji_thermal_sdk_api (conversion_log.csv; ThermoTIFF 0.1.0: dji_api_version)", steps: "the conversion run: parameters, image counts", thermal_settings: "parameters of the conversion (emissivity, object distance, relative humidity, reflected and ambient temperature), the source of each value (camera, user, default) and, from the record, the ranges the SDK accepted", atmospheric_model: "DJI Thermal SDK, the converter ThermoTIFF uses", photogrammetry_settings: "not applicable", adjustment_quality: "not applicable" },
       metashape: { software: "meta Info/LastSavedSoftwareVersion", steps: "meta <Step>/… of the chunk", photogrammetry_settings: "settings accuracy_*, meta AlignCameras, OptimizeCameras", adjustment_quality: "cameras (transform), markers (reference enabled, frame projections), meta OptimizeCameras/sigma0", output_crs: "chunk reference" } };
     out.processing = PR.map((r, i) => { for (const k of Object.keys(r.processing)) fields.push({ path: "processing[" + i + "]." + k, pr: { log: r.log, source: r.log + ": " + (k === "workflow_id" ? "assigned by the reader, one per project" : (SRCS[r.source] || {})[k] || k) } }); return r.processing; });
     const prods = PR.flatMap(r => r.products.map(p => ({ p, log: r.log })));
@@ -1040,6 +1095,8 @@ async function provenanceJSON(F) {
   const logsE = (st.logs || []).filter(l => l.L);
   for (const f of F) if (!f.sha) f.sha = await sha256Of(f.bytes || f.blob);
   for (const l of logsE) if (l.sha == null) l.sha = await sha256Of(l.src);
+  // the R-JPEGs and TIFFs of a thermal conversion may sit in another sensor group than the files exported: their hashes are needed to verify the derivation
+  for (const f of st.files) if (!f.sha && f.res && f.res.summary && f.res.summary.thermal && (f.bytes || f.blob)) f.sha = await sha256Of(f.bytes || f.blob);
   const B = metaBuild(F), FS = flightState(), en = n => n ? (T.en.on[n] || "") : "";
   const imgId = new Map(F.map((f, i) => [f, "image:" + (i + 1)])), logId = new Map(logsE.map((l, i) => [l.name, "log:" + (i + 1)]));
   const inputs = F.map(f => ({ id: imgId.get(f), role: "image", file: f.name, bytes: f.size, sha256: f.sha || null, read_utc: f.readAt || null }))
@@ -1081,7 +1138,7 @@ async function provenanceJSON(F) {
   if (allLog === "logs") collections.push({ id: "logs", role: "logs", members: logsF.length });
   // processing: one software agent per program and version, one activity per step recorded in the project
   const agents = [{ id: "software:reader", type: "software", name: READER.name, version: READER.version, url: READER.url, components: { parser: M.version, flight_logs: OSLFlight.VERSION, specification: OSL_STD.version } }], acts = [];
-  let prodIx = 0;
+  let prodIx = 0; const TZ = ttPairs();
   for (const r of B.PR || []) {
     const swAgents = r.software.map(sw => { const id = "software:" + sw.name.toLowerCase().replace(/^agisoft /, "").replace(/[^a-z0-9]+/g, "-") + (sw.version ? "-" + sw.version.replace(/[^0-9a-z.]+/gi, "-") : "");
       if (!agents.some(a => a.id === id)) agents.push({ id, type: "software", name: sw.name, version: sw.version || "unknown" }); return id; });
@@ -1096,8 +1153,18 @@ async function provenanceJSON(F) {
       const a = { id: "activity:" + r.wf.toLowerCase() + "-" + s.order, type: "processing", order: s.order, name: s.name, agent: swAgents.length === 1 ? swAgents[0] : swAgents, workflow_id: r.wf,
         used, generated: s.order === 1 ? gen.concat(made) : gen, recorded_in: r.logs.length > 1 ? r.logs.map(n => logId.get(n)) : logId.get(r.log),
         parameters: Object.assign({}, s.parameters, s.duration_s != null ? { duration_s: s.duration_s } : {}, s.memory_bytes != null ? { memory_bytes: s.memory_bytes } : {}, s.software_version ? { software_version: s.software_version } : {}) };
+      if (r.source === "thermotiff" && s.order === 1 && TZ.pairs.length) a.derivations = ttDerivations(TZ, imgId);
       acts.push(a);
     }
+  }
+  // temperature TIFFs loaded without their conversion log or record: the conversion is still an activity, described by the TIFFs (converter, SDK, source hash)
+  if (TZ.pairs.length && !(B.PR || []).some(r => r.source === "thermotiff")) {
+    const X = TZ.pairs[0].X, id = "software:" + String(X.converter).toLowerCase().replace(/[^a-z0-9]+/g, "-") + (X.version ? "-" + X.version.replace(/[^0-9a-z.]+/gi, "-") : ""), sdk = "software:dji-thermal-sdk" + (X.sdk_api ? "-" + X.sdk_api : "");
+    if (!agents.some(a => a.id === id)) agents.push({ id, type: "software", name: X.converter, version: X.version || "unknown" });
+    if (!agents.some(a => a.id === sdk)) agents.push({ id: sdk, type: "software", name: "DJI Thermal SDK", version: X.sdk_api ? "API " + X.sdk_api : "unknown" });
+    acts.push({ id: "activity:thermal-conversion", type: "processing", order: 1, name: "Convert R-JPEG to temperature TIFF", agent: [id, sdk], used: TZ.pairs.filter(p => p.src && imgId.has(p.src)).map(p => imgId.get(p.src)),
+      generated: TZ.pairs.filter(p => imgId.has(p.tiff)).map(p => imgId.get(p.tiff)),
+      parameters: Object.assign({}, X.params, X.param_source ? { parameter_source: X.param_source } : {}, { recorded_in_files: "the temperature TIFFs (" + (X.contract ? "GDAL_METADATA, thermal conversion contract " + X.contract : "ImageDescription") + ")" }), derivations: ttDerivations(TZ, imgId) });
   }
   const P = {
     provenance_version: "0.4-draft",

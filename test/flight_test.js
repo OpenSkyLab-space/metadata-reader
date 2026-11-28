@@ -251,7 +251,7 @@ const gpsMs = utc => utc + 18000; // after 2017
         "C:\\data\\in\\DJI_0003.JPG,,not_radiometric,not a radiometric DJI thermal JPEG,0,0,,,,,,nan,nan,nan,0.01,,emissivity=0.95\r\n";
       const L = await F.parse(u8(csv), "conversion_log.csv"), p = L.proc;
       ok(L.kind === "thermotiff-log" && p && p.source === "thermotiff", "thermotiff log kind");
-      ok(p.thermal_settings.emissivity === 0.95 && p.thermal_settings.object_distance_m === 20 && p.thermal_settings.relative_humidity_pct === 50 && /set by the user for emissivity/.test(p.thermal_settings.parameter_source), "thermotiff log parameters and source");
+      ok(p.thermal_settings.emissivity === 0.95 && p.thermal_settings.object_distance_m === 20 && p.thermal_settings.relative_humidity_pct === 50 && p.thermal_settings.parameter_source.emissivity === "user" && p.thermal_settings.parameter_source.object_distance_m === "camera", "thermotiff log parameters and source");
       ok(p.steps[0].parameters.converted === 2 && p.steps[0].parameters.errors === 1 && near(p.steps[0].duration_s, 1.11, 1e-9), "thermotiff log counts");
       ok(p.software[1].version === "API 0x103" && p.images.join() === "dji_0001_t,dji_0002_t,dji_0003", "thermotiff log SDK and file names");
       ok(!JSON.stringify(L).includes("C:\\data"), "thermotiff log: no folder paths kept");
@@ -264,9 +264,27 @@ const gpsMs = utc => utc + 18000; // after 2017
         quality_control: { flagged: 1, reasons: { saturated: 1 }, rules: { max_C: 150 } } };
       const J = await F.parse(u8(JSON.stringify(rec, null, 2)), "processing_record.json"), q = J.proc;
       ok(J.kind === "thermotiff-record" && q.software.map(x => x.name + " " + x.version).join() === "ThermoTIFF 0.1.0,DJI Thermal SDK API 0x103,ExifTool 12.76", "thermotiff record software");
-      ok(q.thermal_settings.reflected_temperature_c === 25 && q.thermal_settings.parameter_source === "set by the user" && q.steps.length === 2 && q.steps[1].parameters.flagged === 1, "thermotiff record steps");
+      ok(q.thermal_settings.reflected_temperature_c === 25 && q.thermal_settings.parameter_source.reflected_temperature_c === "user" && q.steps.length === 2 && q.steps[1].parameters.flagged === 1, "thermotiff record steps");
       ok(!JSON.stringify(J).includes("secret"), "thermotiff record: no folder paths kept");
       const M2 = F.procRecord([L, J]); ok(M2.length === 1 && M2[0].logs.length === 2 && M2[0].software[0].version === "0.1.0" && M2[0].steps[0].parameters.converted === 2 && M2[0].steps.length === 2 && M2[0].images.length === 3, "thermotiff log + record = one workflow"); }
+    /* thermal conversion contract 1.0: log with a source column per parameter and hashes, record with schema and per-image entries (values synthetic) */
+    { const H = "source,output,status,message,width,height,emissivity,emissivity_source,object_distance_m,object_distance_m_source,relative_humidity_pct,relative_humidity_pct_source,reflected_temperature_c,reflected_temperature_c_source,ambient_temperature_c,ambient_temperature_c_source,t_min_c,t_max_c,t_mean_c,seconds,converter,dji_thermal_sdk_api,source_sha256,output_sha256\n";
+      const h1 = "1".repeat(64), h2 = "2".repeat(64);
+      const csv = H + "DJI_0010_T.JPG,DJI_0010_T.tif,ok,,640,512,0.95,camera,20,user,50,camera,25,default,25,default,-20.000,30.000,12.000,0.40,ThermoTIFF 0.2.0,0x103," + h1 + "," + h2 + "\n" +
+        "DJI_0011_T.JPG,DJI_0011_T.tif,ok,,640,512,0.95,camera,20,user,50,user,25,default,25,default,5.000,30.000,15.000,0.40,ThermoTIFF 0.2.0,0x103,,\n";
+      const L = await F.parse(u8(csv), "conversion_log.csv"), p = L.proc;
+      ok(L.kind === "thermotiff-log" && p.contract === "1.0" && p.software[0].name === "ThermoTIFF" && p.software[0].version === "0.2.0" && !p.software[0].note, "contract log: converter and version from the log");
+      ok(p.thermal_settings.parameter_source.object_distance_m === "user" && p.thermal_settings.parameter_source.emissivity === "camera" && p.thermal_settings.parameter_source.relative_humidity_pct === "mixed", "contract log: source per parameter, mixed when images differ");
+      ok(p.files.length === 2 && p.files[0].source_sha256 === h1 && p.files[0].output_sha256 === h2 && p.files[1].source_sha256 === null && p.files[0].clipped.join() === "-20" && p.files[1].param_source.relative_humidity_pct === "user", "contract log: per-image hashes, clipping, sources");
+      ok((L.facts.find(x => x[0] === "fSha") || [])[1] === "1 / 2", "contract log: hash count fact");
+      const rec = { schema: "thermal-conversion-record", schema_version: "1.0", software: { name: "ThermoTIFF", version: "0.2.0", dji_thermal_sdk_api: "0x103" }, created_utc: "2030-06-01T12:05:00Z", camera: { model: "ExampleT" }, input: { images: 1 },
+        parameters: { emissivity: { value: 0.9, source: "user" }, object_distance_m: { value: 20, source: "camera" } }, parameter_ranges: { object_distance_m: [1, 25] }, output: { converted: 1, errors: 0 },
+        images: [{ source: "C:/x/DJI_0010_T.JPG", source_sha256: h1, output: "DJI_0010_T.tif", output_sha256: h2, status: "ok", parameters: { emissivity: { value: 0.9, source: "user" } }, t_min_c: -20, t_max_c: 30, clipped: [-20] }],
+        quality_control: { flagged: 1, rules: [{ id: "temperature_outlier" }], flags: [{ image: "DJI_0010_T.JPG", rule_id: "temperature_outlier", text: "x" }] } };
+      const J = await F.parse(u8(JSON.stringify(rec)), "processing_record.json"), q = J.proc;
+      ok(J.kind === "thermotiff-record" && q.contract === "1.0" && q.thermal_settings.emissivity === 0.9 && q.thermal_settings.parameter_source.emissivity === "user" && q.thermal_settings.parameter_ranges.object_distance_m.join() === "1,25", "contract record: parameters, sources, ranges");
+      ok(q.files[0].source === "DJI_0010_T.JPG" && q.files[0].source_sha256 === h1 && q.images.join() === "dji_0010_t" && !JSON.stringify(J).includes("C:/x"), "contract record: images by file name, no folders");
+      const M3 = F.procRecord([L, J]); ok(M3.length === 1 && M3[0].files.length === 2 && M3[0].contract === "1.0" && M3[0].processing.thermal_settings.parameter_ranges.object_distance_m.join() === "1,25" && M3[0].files[0].output_sha256 === h2, "contract log + record merged, files and ranges kept"); }
     const kinds = Object.keys(F._internal.PARSERS || {}); ok(!kinds.length || kinds.every(k => F.VERIFIED.some(x => x.kind === k)), "verify: every parser has an entry in the table");
     const R = F.combine([mk("tlmb", { fw: "1.6.0" }, [], { verify: v(mk("tlmb", { fw: "1.6.0" })), startMs: null, endMs: null })], []);
     ok(R.checks.some(c => c.key === "cUnverified" && c.state === "warn"), "verify: proprietary unverified version is a warning"); }

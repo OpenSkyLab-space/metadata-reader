@@ -22,7 +22,7 @@ and exports `metadata.json`, `image_log.csv`, `provenance.json`, camera position
 | [`dist/`](dist) | the two built pages (generated, do not edit) |
 | [`test/`](test) | tests on synthetic files and logs, fuzz tests |
 | [`tools/`](tools) | version check |
-| [`docs/`](docs) | draft of `provenance.json` (for specification 0.4), which the reader writes |
+| [`docs/`](docs) | draft of `provenance.json` (for specification 0.4), which the reader writes; the [thermal conversion contract](docs/thermal_conversion_contract.md) agreed with ThermoTIFF (what a converter writes to the temperature TIFF, `conversion_log.csv` and `processing_record.json`) |
 
 Build: `node src/metadata-reader_build.js dist en`. Tests: `node test/samples_test.js --out /tmp/s`, `node test/field_regressions_test.js`, `node test/flight_test.js`, `node test/metadata-reader_fuzz.js /tmp/s/*`.
 

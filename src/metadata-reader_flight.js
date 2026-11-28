@@ -90,8 +90,8 @@ function sniff(name, h) {
   if (/\.bbz$/.test(low) || (h[0] === 0x50 && h[1] === 0x4b && h[2] === 3 && h[3] === 4 && /^(syslog|version|log_\d+\.txt|IX-[\w-]+\.bb3)$/.test(new TextDecoder().decode(h.subarray(30, 30 + (h[26] | h[27] << 8)))))) return "bbz";
   if (/<pix4dmapper[\s>]/.test(s) || (/\.p4d$/.test(low) && /^\s*(<\?xml[^>]*>\s*)?</.test(s))) return "pix4d-project";
   if (/\.(psx|psz)$/.test(low) || /^\s*(<\?xml[^>]*>\s*)?<(document|chunk|frame) version="\d+\.\d+\.\d+"/.test(s) || (h[0] === 0x50 && h[1] === 0x4b && h[2] === 3 && h[3] === 4 && new TextDecoder().decode(h.subarray(30, 30 + (h[26] | h[27] << 8))) === "doc.xml")) return "metashape";
-  if (/^(\xef\xbb\xbf|\ufeff)?source,output,status,message,width,height,distance,humidity,emissivity,reflection,ambient_temp,/.test(s)) return "thermotiff-log";
-  if (/^\s*\{/.test(s) && /"software"\s*:\s*\{\s*"name"\s*:\s*"ThermoTIFF"/.test(s)) return "thermotiff-record";
+  if (/^(\xef\xbb\xbf|\ufeff)?source,output,status,message,width,height,(distance,humidity,emissivity,reflection,ambient_temp|emissivity,emissivity_source),/.test(s)) return "thermotiff-log";
+  if (/^\s*\{/.test(s) && (/"software"\s*:\s*\{\s*"name"\s*:\s*"ThermoTIFF"/.test(s) || /"schema"\s*:\s*"thermal-conversion-record"/.test(s))) return "thermotiff-record";
   if (/\.bb3$/.test(low) || (h[0] === 0xcd && (h[1] & 0x80))) return "bb3";
   if (/RINEX VERSION \/ TYPE|COMPACT RINEX FORMAT/.test(s.slice(0, 200))) return "rinex";
   if (h[0] === 0xd3 && (h[1] & 0xfc) === 0) return "rtcm3";
@@ -1924,62 +1924,94 @@ async function pP4D(src, L) {
 
 /* ---- ThermoTIFF (J. Rous, MIT): conversion_log.csv and processing_record.json. ThermoTIFF converts DJI R-JPEGs to float32 TIFF in degrees Celsius
    with the DJI Thermal SDK. Both files describe one conversion run: read as a processing record (software, the conversion step and its parameters).
+   Two layouts are read: ThermoTIFF 0.1.0, and the OpenSkyLab thermal conversion contract 1.0 (docs/thermal_conversion_contract.md), which any converter may write:
+   parameter names with units, the source of each value (camera, user, default), the SHA-256 of every source and output file and the parameter ranges of the SDK.
    File paths in them (input and output folders, full source paths) are not copied: only file names are kept, to match the loaded images. */
 const TT_PARAMS = [["distance", "object_distance_m"], ["humidity", "relative_humidity_pct"], ["emissivity", "emissivity"], ["reflection", "reflected_temperature_c"], ["ambient_temp", "ambient_temperature_c"]];
+const TT_SOURCES = ["camera", "user", "default"];
+// limits of the DJI Thermal SDK measuring ranges (high and low gain of the supported cameras); a minimum or maximum exactly there marks clipped pixels
+const TT_LIMITS = [-40, -20, 150, 500, 550];
+// one description of the method, used for the TIFF, the log and the record alike
 const TT_METHOD = "DJI Thermal SDK: raw values of the R-JPEG to temperature in degrees Celsius (float32 TIFF), with the measurement parameters below";
 const TT_ATM = "DJI Thermal SDK built-in correction (method not published; inputs: object distance, relative humidity, ambient and reflected temperature)";
 const baseName = p => String(p || "").split(/[\\/]/).pop();
+const sha64 = v => /^[0-9a-f]{64}$/i.test(String(v || "").trim()) ? String(v).trim().toLowerCase() : null;
 function ttProc(L, sw, step, settings, images, extra) {
   L.proc = Object.assign({ software: sw, steps: [step], source: "thermotiff", photogrammetry_settings: {}, adjustment_quality: {}, thermal_settings: settings, atmospheric_model: TT_ATM,
     products: [{ type: "temperature images (degrees Celsius)", format: "TIFF float32", step: 1 }], geometry: [], gcp: null, saved_local: null, images: images.map(projBase) }, extra || {});
   L.notes.push("processing");
 }
+// ThermoTIFF 0.1.0 states the source for the whole run (stored / set / mixed) or lists the overridden parameters; the contract gives a code per parameter
+function ttSourceOf(keys, over, whole) {
+  const o = {}; for (const k of keys) o[k] = over ? (over.has(k) ? "user" : "camera") : whole; return o;
+}
 async function pThermoLog(src, L) {
   const lines = (await text(src)).replace(/^﻿/, "").split(/\r?\n/).filter(x => x.trim()), head = csvSplit(lines[0], ","), ix = n => head.indexOf(n);
+  const contract = head.includes("emissivity_source"), col = (nw, old) => ix(nw) >= 0 ? ix(nw) : ix(old);
   const rows = lines.slice(1).map(l => csvSplit(l, ",")).filter(r => r.length >= head.length - 1);
-  const st = {}, combos = new Map(), api = new Set(), over = new Set(), names = [], tmin = [], tmax = [], tmean = [], clip = []; let secs = 0;
+  const st = {}, combos = new Map(), api = new Set(), conv = new Set(), over = new Set(), overK = new Set(), srcs = {}, names = [], files = [], tmin = [], tmax = [], tmean = [], clip = []; let secs = 0, nSha = 0;
   for (const r of rows) {
-    const s = r[ix("status")] || ""; st[s] = (st[s] || 0) + 1; names.push(baseName(r[ix("source")]));
+    const s = r[ix("status")] || "", nm = baseName(r[ix("source")]); st[s] = (st[s] || 0) + 1; names.push(nm);
     const t = +r[ix("seconds")]; if (isFinite(t)) secs += t;
+    const p = {}, ps = {}; for (const [c, k] of TT_PARAMS) { const v = r[col(k, c)]; if (v !== "" && v != null && isFinite(+v)) p[k] = +v; const q = contract ? r[ix(k + "_source")] : null; if (TT_SOURCES.includes(q)) { ps[k] = q; (srcs[k] = srcs[k] || new Set()).add(q); } }
+    const a = parseFloat(r[col("t_min_c", "t_min_C")]), b = parseFloat(r[col("t_max_c", "t_max_C")]), m = parseFloat(r[col("t_mean_c", "t_mean_C")]);
+    const fi = { source: nm, output: baseName(r[ix("output")]) || null, status: s, source_sha256: sha64(r[ix("source_sha256")]), output_sha256: sha64(r[ix("output_sha256")]), params: p };
+    if (Object.keys(ps).length) fi.param_source = ps; if (isFinite(a)) fi.t_min_c = a; if (isFinite(b)) fi.t_max_c = b;
+    if (fi.source_sha256 || fi.output_sha256) nSha++; files.push(fi);
     if (s !== "ok") continue;
-    const p = {}; for (const [c, k] of TT_PARAMS) { const v = r[ix(c)]; if (v !== "" && v != null && isFinite(+v)) p[k] = +v; }
     const key = JSON.stringify(p); combos.set(key, (combos.get(key) || 0) + 1);
-    if (r[ix("dji_api_version")]) api.add(r[ix("dji_api_version")]); if (r[ix("overridden")]) over.add(r[ix("overridden")]);
-    const a = parseFloat(r[ix("t_min_C")]), b = parseFloat(r[ix("t_max_C")]), m = parseFloat(r[ix("t_mean_C")]);
+    const apiV = r[col("dji_thermal_sdk_api", "dji_api_version")]; if (apiV) api.add(apiV); if (contract && r[ix("converter")]) conv.add(r[ix("converter")]);
+    if (!contract && r[ix("overridden")]) { over.add(r[ix("overridden")]); for (const x of r[ix("overridden")].split(",")) { const k0 = (TT_PARAMS.find(q => q[0] === x.split("=")[0].trim()) || [])[1]; if (k0) overK.add(k0); } }
     if (isFinite(a)) tmin.push(a); if (isFinite(b)) tmax.push(b); if (isFinite(m)) tmean.push(m);
     // the DJI Thermal SDK clips to the camera's measuring range: a minimum or maximum exactly at a DJI range limit marks clipped pixels (e.g. sky below −20 °C on the M3T)
-    if ([a, b].some(v => [-40, -20, 150, 500, 550].includes(v))) clip.push(baseName(r[ix("source")]) + " (" + [a, b].filter(v => [-40, -20, 150, 500, 550].includes(v)).join(", ") + " °C)");
+    if ([a, b].some(v => TT_LIMITS.includes(v))) { fi.clipped = [a, b].filter(v => TT_LIMITS.includes(v)); clip.push(nm + " (" + fi.clipped.join(", ") + " °C)"); }
   }
-  fact(L, "fFormat", "ThermoTIFF conversion_log.csv");
+  fact(L, "fFormat", "ThermoTIFF conversion_log.csv" + (contract ? " (thermal conversion contract 1.0)" : ""));
   fact(L, "fImages", rows.length + " (" + Object.entries(st).map(([k, v]) => k + " " + v).join(", ") + ")");
   const sets = [...combos.entries()].sort((a, b) => b[1] - a[1]), P = sets.length ? JSON.parse(sets[0][0]) : {};
-  const ov = [...over].join("; "), src0 = ov ? "set by the user for " + ov.replace(/=[^,;]*/g, "") + "; other values stored in the images" : "stored in the images";
+  const ov = [...over].join("; ");
+  const pSrc = contract ? Object.fromEntries(Object.entries(srcs).map(([k, v]) => [k, v.size === 1 ? [...v][0] : "mixed"])) : ttSourceOf(Object.keys(P), overK, "camera");
   fact(L, "fThermalParams", Object.entries(P).map(([k, v]) => k + " " + v).join(", ") + (sets.length > 1 ? " (" + sets.length + " different sets; the most frequent shown)" : ""));
+  if (Object.values(pSrc).some(v => v !== "camera")) fact(L, "fParamSource", Object.entries(pSrc).map(([k, v]) => k + " " + v).join(", "));
   if (ov) fact(L, "fOverridden", ov);
+  if (nSha) fact(L, "fSha", nSha + " / " + rows.length);
   if (tmin.length) fact(L, "fTempRange", Math.min(...tmin).toFixed(2) + " … " + Math.max(...tmax).toFixed(2) + " °C" + (tmean.length ? " (image means " + Math.min(...tmean).toFixed(2) + " … " + Math.max(...tmean).toFixed(2) + " °C)" : ""));
   if (clip.length) { fact(L, "fTempClipped", clip.length + " · " + clip.slice(0, 5).join(", ") + (clip.length > 5 ? " …" : "")); L.notes.push("thermal-clipped"); }
-  const settings = Object.assign({ method: TT_METHOD }, P, { parameter_source: src0 }, sets.length > 1 ? { parameter_sets: sets.map(([k, n]) => Object.assign(JSON.parse(k), { images: n })) } : {});
-  ttProc(L, [{ name: "ThermoTIFF", version: "", note: "the version is not in conversion_log.csv (it is in the TIFF and in processing_record.json)" }, { name: "DJI Thermal SDK", version: api.size ? "API " + [...api].join(", ") : "" }],
-    { order: 1, name: "Convert R-JPEG to temperature TIFF", method: TT_METHOD, parameters: Object.assign({}, P, { parameter_source: src0, images: rows.length, converted: st.ok || 0, errors: (st.error || 0) + (st.not_radiometric || 0), skipped: st.skipped || 0 }), duration_s: +secs.toFixed(2) },
-    settings, names);
+  const settings = Object.assign({ method: TT_METHOD }, P, { parameter_source: pSrc }, sets.length > 1 ? { parameter_sets: sets.map(([k, n]) => Object.assign(JSON.parse(k), { images: n })) } : {});
+  const cv = [...conv][0] || "", cvName = (/^(\S+)/.exec(cv) || [])[1] || "ThermoTIFF", cvVer = (/^\S+\s+(\S+)/.exec(cv) || [])[1] || "";
+  ttProc(L, [Object.assign({ name: cvName, version: cvVer }, cvVer ? {} : { note: "the version is not in conversion_log.csv (it is in the TIFF and in processing_record.json)" }), { name: "DJI Thermal SDK", version: api.size ? "API " + [...api].join(", ") : "" }],
+    { order: 1, name: "Convert R-JPEG to temperature TIFF", method: TT_METHOD, parameters: Object.assign({}, P, { parameter_source: pSrc, images: rows.length, converted: st.ok || 0, errors: (st.error || 0) + (st.not_radiometric || 0), skipped: st.skipped || 0 }), duration_s: +secs.toFixed(2) },
+    settings, names, { files, contract: contract ? "1.0" : null });
 }
 async function pThermoRecord(src, L) {
   let J; try { J = JSON.parse((await text(src)).replace(/^﻿/, "")); } catch (e) { L.notes.push("not-a-project"); return; }
-  const s = J.software || {}, p = J.parameters || null, out = J.output || {}, inp = J.input || {}, qc = J.quality_control || null;
-  const sw = [{ name: "ThermoTIFF", version: s.version || "" }, { name: "DJI Thermal SDK", version: s.dji_thermal_sdk_api ? "API " + s.dji_thermal_sdk_api : "" }];
+  const contract = J.schema === "thermal-conversion-record" ? String(J.schema_version || "1.0") : null;
+  const s = J.software || {}, p = J.parameters || null, out = J.output || {}, inp = J.input || {}, qc = J.quality_control || null, name = s.name || "ThermoTIFF";
+  const sw = [{ name, version: s.version || "" }, { name: "DJI Thermal SDK", version: s.dji_thermal_sdk_api ? "API " + s.dji_thermal_sdk_api : "" }];
   if (s.exiftool) sw.push({ name: "ExifTool", version: String(s.exiftool) });
-  const P = {}; if (p) { if (p.distance_m != null) P.object_distance_m = p.distance_m; if (p.humidity_pct != null) P.relative_humidity_pct = p.humidity_pct; if (p.emissivity != null) P.emissivity = p.emissivity; if (p.reflected_C != null) P.reflected_temperature_c = p.reflected_C; }
-  const srcP = p && p.source ? p.source : null;
-  fact(L, "fFormat", "ThermoTIFF processing record " + (s.version || ""));
+  const P = {}, PS = {};
+  if (p && contract) for (const [, k] of TT_PARAMS) { const x = p[k]; if (x && typeof x === "object") { if (x.value != null) P[k] = x.value; if (TT_SOURCES.includes(x.source) || x.source === "mixed") PS[k] = x.source; } else if (x != null) P[k] = x; }
+  else if (p) { if (p.distance_m != null) P.object_distance_m = p.distance_m; if (p.humidity_pct != null) P.relative_humidity_pct = p.humidity_pct; if (p.emissivity != null) P.emissivity = p.emissivity; if (p.reflected_C != null) P.reflected_temperature_c = p.reflected_C;
+    // ThermoTIFF 0.1.0: one source for the whole run, as a sentence
+    const whole = /^set/.test(p.source || "") ? "user" : /differs/.test(p.source || "") ? "mixed" : "camera"; Object.assign(PS, ttSourceOf(Object.keys(P), null, whole)); }
+  const ranges = contract && J.parameter_ranges ? J.parameter_ranges : null;
+  const files = contract && Array.isArray(J.images) ? J.images.map(x => { const o = { source: baseName(x.source), output: baseName(x.output) || null, status: x.status || "", source_sha256: sha64(x.source_sha256), output_sha256: sha64(x.output_sha256), params: {} };
+    const ps = {}; for (const [, k] of TT_PARAMS) { const v = x.parameters && x.parameters[k]; if (v && typeof v === "object") { if (v.value != null) o.params[k] = v.value; if (TT_SOURCES.includes(v.source)) ps[k] = v.source; } else if (v != null) o.params[k] = v; }
+    if (Object.keys(ps).length) o.param_source = ps; if (x.t_min_c != null) o.t_min_c = x.t_min_c; if (x.t_max_c != null) o.t_max_c = x.t_max_c; if (x.clipped) o.clipped = [].concat(x.clipped === true ? [] : x.clipped); return o; }) : [];
+  fact(L, "fFormat", (contract ? "thermal conversion record " + contract + ", " : "ThermoTIFF processing record ") + name + " " + (s.version || ""));
   fact(L, "fSoftware", sw.map(x => x.name + " " + x.version).join(", "));
-  if (J.created) fact(L, "fCreated", J.created);
+  if (J.created_utc || J.created) fact(L, "fCreated", J.created_utc || J.created);
   if (J.camera && J.camera.model) L.device = { model: J.camera.model };
-  fact(L, "fImages", (inp.images != null ? inp.images : "?") + (out.converted != null ? " (converted " + out.converted + ", errors " + (out.errors || 0) + ")" : ""));
-  if (p) fact(L, "fThermalParams", Object.entries(P).map(([k, v]) => k + " " + v).join(", ") + (srcP ? " (" + srcP + ")" : ""));
-  if (qc) fact(L, "fQc", (qc.flagged || 0) + " flagged" + (qc.reasons && Object.keys(qc.reasons).length ? ": " + Object.entries(qc.reasons).map(([k, v]) => k + " " + v).join(", ") : ""));
-  const steps = [{ order: 1, name: "Convert R-JPEG to temperature TIFF", method: TT_METHOD, parameters: Object.assign({}, P, srcP ? { parameter_source: srcP } : {}, { images: inp.images, converted: out.converted, errors: out.errors, output_format: out.format, record_created: J.created }) }];
-  if (qc) steps.push({ order: 2, name: "Quality control of the temperature images", method: "ThermoTIFF rules", parameters: { flagged: qc.flagged, reasons: qc.reasons, rules: qc.rules } });
-  ttProc(L, sw, steps[0], Object.assign({ method: TT_METHOD }, P, srcP ? { parameter_source: srcP } : {}), [], {});
+  fact(L, "fImages", (inp.images != null ? inp.images : files.length || "?") + (out.converted != null ? " (converted " + out.converted + ", errors " + (out.errors || 0) + ")" : ""));
+  if (p) fact(L, "fThermalParams", Object.entries(P).map(([k, v]) => k + " " + v).join(", "));
+  if (Object.values(PS).some(v => v !== "camera")) fact(L, "fParamSource", Object.entries(PS).map(([k, v]) => k + " " + v).join(", "));
+  if (files.some(f => f.source_sha256 || f.output_sha256)) fact(L, "fSha", files.filter(f => f.source_sha256 || f.output_sha256).length + " / " + files.length);
+  const qcN = qc ? (qc.flagged != null ? qc.flagged : Array.isArray(qc.flags) ? new Set(qc.flags.map(f => f.image)).size : 0) : 0;
+  if (qc) fact(L, "fQc", qcN + " flagged" + (qc.reasons && Object.keys(qc.reasons).length ? ": " + (Array.isArray(qc.reasons) ? qc.reasons.join(", ") : Object.entries(qc.reasons).map(([k, v]) => k + " " + v).join(", ")) : ""));
+  const settings = Object.assign({ method: TT_METHOD }, P, Object.keys(PS).length ? { parameter_source: PS } : {}, ranges ? { parameter_ranges: ranges } : {});
+  const steps = [{ order: 1, name: "Convert R-JPEG to temperature TIFF", method: TT_METHOD, parameters: Object.assign({}, P, Object.keys(PS).length ? { parameter_source: PS } : {}, { images: inp.images != null ? inp.images : files.length || undefined, converted: out.converted, errors: out.errors, output_format: out.format, record_created: J.created_utc || J.created }) }];
+  if (qc) steps.push({ order: 2, name: "Quality control of the temperature images", method: (name || "converter") + " rules", parameters: { flagged: qcN, reasons: qc.reasons, rules: qc.rules } });
+  ttProc(L, sw, steps[0], settings, files.map(f => f.source), { files, contract });
   L.proc.steps = steps;
 }
 
@@ -2347,7 +2379,13 @@ function ttMerge(list) {
   const tt = list.filter(l => l.proc.source === "thermotiff"); if (tt.length < 2) return list;
   const log = tt.find(l => l.kind === "thermotiff-log"), rec = tt.find(l => l.kind === "thermotiff-record"); if (!log || !rec) return list;
   const a = log.proc, b = rec.proc, s1 = Object.assign({}, b.steps[0], { parameters: Object.assign({}, b.steps[0].parameters, a.steps[0].parameters, { record_created: b.steps[0].parameters.record_created }), duration_s: a.steps[0].duration_s });
-  const m = { name: rec.name, kind: rec.kind, logs: [log.name, rec.name], proc: Object.assign({}, b, { steps: [s1].concat(b.steps.slice(1)), thermal_settings: a.thermal_settings, images: a.images }) };
+  // the record of contract 1.0 carries the parameter ranges; the log the per-image values; the files with SHA-256 from whichever has them
+  const ts = Object.assign({}, a.thermal_settings, b.thermal_settings && b.thermal_settings.parameter_ranges ? { parameter_ranges: b.thermal_settings.parameter_ranges } : {});
+  const byName = new Map(); for (const f of (a.files || []).concat(b.files || [])) { const k = String(f.source || "").toLowerCase(), o = byName.get(k);
+    if (!o) { byName.set(k, Object.assign({}, f, { params: Object.assign({}, f.params) })); continue; }
+    for (const [x, v] of Object.entries(f)) if (o[x] == null || (Array.isArray(o[x]) && !o[x].length)) o[x] = v; }
+  const files = [...byName.values()];
+  const m = { name: rec.name, kind: rec.kind, logs: [log.name, rec.name], proc: Object.assign({}, b, { steps: [s1].concat(b.steps.slice(1)), thermal_settings: ts, images: a.images, files, contract: b.contract || a.contract || null }) };
   return list.filter(l => l !== log && l !== rec).concat([m]);
 }
 function procRecord(logs) {
@@ -2363,7 +2401,7 @@ function procRecord(logs) {
     // which step made which product (Pix4D: by step number; Metashape: by step name)
     const stepOf = x => p.source === "p4d" || p.source === "thermotiff" ? p.steps.find(s => s.order === x.step) : p.steps.find(s => MS_PRODUCT_STEP[x.type] && MS_PRODUCT_STEP[x.type].test(s.id));
     const made = p.products.map(stepOf).map(s => s ? s.order : null);
-    return { log: l.name, logs: l.logs || [l.name], kind: l.kind, wf, processing, products, made, steps: p.steps, software: p.software, vertical: p.vertical, gcp: p.gcp, geometry: p.geometry || [], saved_local: p.saved_local, source: p.source, images: p.images || [] };
+    return { log: l.name, logs: l.logs || [l.name], kind: l.kind, wf, processing, products, made, steps: p.steps, software: p.software, vertical: p.vertical, gcp: p.gcp, geometry: p.geometry || [], saved_local: p.saved_local, source: p.source, images: p.images || [], files: p.files || [], contract: p.contract || null };
   });
 }
 /* ---------------------------------------------------------------- values for the OpenSkyLab check taken from the flight logs */
@@ -2446,7 +2484,7 @@ function flightJSON(logs, F) {
     checks: F.checks.map(c => ({ state: c.state, check: c.key, detail: c.det })), matches: F.matches }, null, 2) + "\n";
 }
 
-return { VERSION, VERIFIED, sniff, parse, combine, geometry, geometryChecks, oslFromFlight, procRecord, agree, sfmAngles, exposuresCSV, flightJSON, LOGNAME, gpsToUtc, ecefToGeo, _internal: { PARSERS, xmlTree, wktInfo, zipList, sanity, verify, versionKey, crc16, crc24, sbfState, ubxScan, BB3_ESC, headingBins, shotKey, djiIndex } };
+return { VERSION, VERIFIED, THERMAL_METHOD: TT_METHOD, THERMAL_LIMITS: TT_LIMITS, sniff, parse, combine, geometry, geometryChecks, oslFromFlight, procRecord, agree, sfmAngles, exposuresCSV, flightJSON, LOGNAME, gpsToUtc, ecefToGeo, _internal: { PARSERS, xmlTree, wktInfo, zipList, sanity, verify, versionKey, crc16, crc24, sbfState, ubxScan, BB3_ESC, headingBins, shotKey, djiIndex } };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = OSLFlight;
 /*OSL-FLIGHT-END*/
