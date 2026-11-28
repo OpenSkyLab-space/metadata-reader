@@ -144,7 +144,7 @@ function thermalTiff(kind, pixels, opts) {
   for (let i = 0; i < W * H; i++) { if (kind === "float32") raw.writeFloatLE(pixels(i), i * 4); else raw.writeUInt16LE(pixels(i), i * 2); }
   const data = opts.comp === 8 ? zlib.deflateSync(raw) : opts.comp === 5 ? lzwLiteral(raw) : raw;
   const ifd = off => [[0x100, 3, [W]], [0x101, 3, [H]], [0x102, 3, [bits]], [0x103, 3, [opts.comp]], [0x106, 3, [1]], [0x10e, 2, "Arctic"], [0x10f, 2, "DJI"], [0x110, 2, "ExampleT"],
-    [0x111, 4, [off]], [0x115, 3, [1]], [0x116, 3, [H]], [0x117, 4, [data.length]], [0x131, 2, "11.06.01.10"]].concat(kind === "float32" ? [[0x153, 3, [3]]] : []);
+    [0x111, 4, [off]], [0x115, 3, [1]], [0x116, 3, [H]], [0x117, 4, [data.length]], [0x131, 2, "11.06.01.10"]].concat(kind === "float32" ? [[0x153, 3, [3]]] : []).concat(opts.nodata ? [[0xa481, 2, opts.nodata]] : []);
   const gps = opts.gpsOdd ? gpsBlock(50, 14, 300).concat([[0x9004, 2, "2030:06:01 12:00:00"]]) : gpsBlock(50, 14, 300);
   const len = tiffBlock(ifd(0), [dto("2030:06:01 12:00:00")], gps).length;
   return Buffer.concat([tiffBlock(ifd(len), [dto("2030:06:01 12:00:00")], gps), data]);
@@ -253,6 +253,8 @@ const CASES = [
       && r.warnings.some(w => w.code === "thermal-wrap") && r.warnings.some(w => w.code === "gps-ifd" && /0x9004/.test(w.text))],
   ["thermal_uint16_plain_T.tif", () => thermalTiff("uint16", i => 29000 + (i % 3000), { comp: 1 }),
     r => r.summary.thermal && r.summary.thermal.band.wrap === false && r.summary.thermal.band.min === 29000 && !r.warnings.some(w => w.code === "thermal-wrap" || w.code === "gps-ifd")],
+  ["thermal_float_nodata_T.tiff", () => thermalTiff("float32", i => i % 4 === 0 ? -32767 : 20 + (i % 10), { comp: 8, nodata: "-32767" }),
+    r => { const B = r.summary.thermal && r.summary.thermal.band; return B && B.min === 20 && B.max === 29 && B.nodataCount === 1024; }],
   ["thermal_float_lzw_T.tiff", () => thermalTiff("float32", i => 10 + (i % 300) / 10, { comp: 5 }),
     r => r.summary.thermal && r.summary.thermal.kind === "temperature TIFF (converter not named)" && Math.abs(r.summary.thermal.band.max - 39.9) < 1e-4 && r.summary.thermal.band.min === 10
       && /degrees Celsius/.test(r.summary.thermal.encoding) && /copied from the camera/.test(r.summary.thermal.encoding)],

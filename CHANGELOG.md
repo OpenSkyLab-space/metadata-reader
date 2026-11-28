@@ -21,6 +21,8 @@ Each entry names the versions of the parser (OSLMeta), the flight log module (OS
   - DJI APP4 with the prefix "hirp" (some M4T and M3TD images) has a layout that is not documented: reported as such, nothing is guessed.
   - DJI Zenmuse XT S keeps its raw values in a run of APP4 segments and stores no measurement parameters; the encoding says so instead of pointing to APP3.
   - A 16-bit TIFF whose FLIR camera is named only in XMP (`xmpDM:CameraModel`, e.g. Duo Pro R) is recognised as thermal, with the scale stated as not known.
+  - The same APP4 layout without the marker is read from a DJI M5T (XMP model `M5TS`); a later M4T sample with non-default values (80 m, emissivity 1.00, 78 %, ambient and reflected 19.3 °C) supports the layout.
+- Band statistics of a TIFF leave out the GDAL no-data value (for example −32767 around an orthomosaic) and say how many pixels were left out; before, the no-data pixels pulled the minimum and mean.
 
 ## [1.5.0] - 2026-11-25
 

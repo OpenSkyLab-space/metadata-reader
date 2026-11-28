@@ -375,7 +375,7 @@ async function readIFD(ctx, T, q) {
         const g = k => E2[k] ? E2[k].value : undefined;
         ctx.raster = { ifd: q.name, width: g(0x0100), height: g(0x0101), bitsPerSample: g(0x0102), compression: g(0x0103), photometric: g(0x0106), samplesPerPixel: g(0x0115) || 1,
           planar: g(0x011c) || 1, sampleFormat: g(0x0153) || 1, predictor: g(0x013d) || 1, rowsPerStrip: g(0x0116), tiled: !!E2[0x0144], tileWidth: g(0x0142), tileHeight: g(0x0143),
-          offsets: offs.map(x => x + T.base), byteCounts: cnts, complete: so.cnt === offs.length, littleEndian: T.le };
+          offsets: offs.map(x => x + T.base), byteCounts: cnts, complete: so.cnt === offs.length, littleEndian: T.le, nodata: g(0xa481) != null && String(g(0xa481)).trim() !== "" && isFinite(+g(0xa481)) ? +g(0xa481) : null };
       }
     }
   }
@@ -1166,15 +1166,18 @@ async function bandStats(ctx) {
     buf.set(d.subarray(0, Math.min(d.length, buf.length - o)), o); o += d.length;
   }
   if (o < buf.length) return null;
-  const dv = new DataView(buf.buffer), le = R.littleEndian, n = W * H; let mn = Infinity, mx = -Infinity, sum = 0, nan = 0; const hist = new Array(16).fill(0);
+  const dv = new DataView(buf.buffer), le = R.littleEndian, n = W * H; let mn = Infinity, mx = -Infinity, sum = 0, nan = 0, nd = 0; const hist = new Array(16).fill(0);
   let prevRow = 0;
   for (let i = 0; i < n; i++) {
     let v = kind === "float32" ? dv.getFloat32(i * 4, le) : kind === "int16" ? dv.getInt16(i * 2, le) : dv.getUint16(i * 2, le);
     if (R.predictor === 2) { if (i % W) { v = (v + prevRow) & 0xffff; if (kind === "int16" && v > 32767) v -= 65536; dv.setUint16(i * 2, v & 0xffff, le); } prevRow = v & 0xffff; }
     if (!isFinite(v)) { nan++; continue; }
+    if (R.nodata != null && v === (kind === "float32" ? Math.fround(R.nodata) : R.nodata)) { nd++; continue; }   // GDAL_NODATA (e.g. -32767 outside an orthomosaic) is not a value
     if (v < mn) mn = v; if (v > mx) mx = v; sum += v; if (kind === "uint16") hist[v >> 12]++;
   }
-  const st = { kind, width: W, height: H, min: mn, max: mx, mean: n - nan ? sum / (n - nan) : null, nan };
+  if (mn === Infinity) return null;
+  const st = { kind, width: W, height: H, min: mn, max: mx, mean: n - nan - nd ? sum / (n - nan - nd) : null, nan };
+  if (nd) { st.nodata = R.nodata; st.nodataCount = nd; }
   if (kind === "uint16") { st.hist = hist; const f = a => a.reduce((x, y) => x + y, 0) / n; st.wrap = f(hist.slice(0, 2)) > 0.02 && f(hist.slice(14)) > 0.02 && f(hist.slice(5, 11)) < 0.005; }
   return st;
 }
@@ -2282,7 +2285,7 @@ function derive(result, opts, pending) {
   }
   /* ImageJ re-saves (Workswell WIRIS radiometric TIFF in a published data set): the camera's metadata are gone */
   if (/^(TIFF|BigTIFF)$/.test(result.file.type) && /^ImageJ=/.test(desc0)) { const ij = /ImageJ=([^\n]*)/.exec(desc0)[1].trim(); D("ImageJ", ij, "saved by ImageJ " + ij + (S.make ? "" : "; no camera make, model, time or position left in the file"), ["EXIF:IFD0:ImageDescription"], "ImageJ writes its own description (and IJMetadata) and keeps no EXIF or XMP of the original"); }
-  if (band && !S.thermal && band.kind) D("BandStatistics", band.kind, band.kind + ", min " + num(rnd(band.min, 3)) + ", max " + num(rnd(band.max, 3)) + (band.mean != null ? ", mean " + num(rnd(band.mean, 3)) : ""), ["pixel values"]);
+  if (band && !S.thermal && band.kind) D("BandStatistics", band.kind, band.kind + ", min " + num(rnd(band.min, 3)) + ", max " + num(rnd(band.max, 3)) + (band.mean != null ? ", mean " + num(rnd(band.mean, 3)) : "") + (band.nodataCount ? "; " + band.nodataCount + " pixels of no data (" + num(band.nodata) + ") left out" : ""), ["pixel values"].concat(band.nodataCount ? ["EXIF:IFD0:GDALNoData"] : []));
   else if (band && S.thermal && S.thermal.thermotiff) { S.thermal.band = band; D("TemperatureRange", [band.min, band.max], num(rnd(band.min, 2)) + " … " + num(rnd(band.max, 2)) + " °C" + (band.mean != null ? " (mean " + num(rnd(band.mean, 2)) + ")" : ""), ["pixel values"]); }
   /* EXIF tags written into the GPS IFD (ThermoConverter): CreateDate, FocalLength, BodySerialNumber and others with IDs outside the GPS table */
   { const g = result.groups.find(x => x.id === "EXIF:GPS"), odd = g ? g.tags.filter(t => /^Tag 0x([89a-f][0-9a-f]{3})$/i.test(t.name)) : [];
