@@ -177,6 +177,127 @@
           "recorded_in": {
             "$ref": "#/$defs/id",
             "description": "Input that records this activity, e.g. the processing project the step was read from"
+          },
+          "derivations": {
+            "description": "prov:wasDerivedFrom between entities, qualified (prov:Derivation): an output of this activity and the input it was made from, e.g. a temperature TIFF and its R-JPEG. matched_by says how the pair was found; the *_verified values say whether the SHA-256 recorded at conversion equals the loaded file (null: no hash recorded or the file is not loaded).",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "entity",
+                "was_derived_from",
+                "matched_by"
+              ],
+              "properties": {
+                "entity": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/id"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "file"
+                      ],
+                      "properties": {
+                        "file": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "sha256": {
+                          "oneOf": [
+                            {
+                              "$ref": "#/$defs/sha"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "loaded": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "was_derived_from": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/id"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "file"
+                      ],
+                      "properties": {
+                        "file": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "sha256": {
+                          "oneOf": [
+                            {
+                              "$ref": "#/$defs/sha"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "loaded": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "matched_by": {
+                  "enum": [
+                    "sha256",
+                    "file_name",
+                    "none"
+                  ]
+                },
+                "source_sha256_recorded": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/sha"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "source_sha256_verified": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "output_sha256_recorded": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/sha"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "output_sha256_verified": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
+            }
           }
         }
       }

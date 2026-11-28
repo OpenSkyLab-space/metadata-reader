@@ -102,6 +102,10 @@ function flirJpeg() {
   return jpegSegs(tiffBlock([[0x10f, 2, "ExampleIR"], [0x110, 2, "Duo"]], [dto("2030:06:01 12:00:00")], null), null, [[0xe1, chunk(0, fff.subarray(0, half))], [0xe1, chunk(1, fff.subarray(half))]]);
 }
 const TT_DESC = "Temperature in degrees Celsius (float32). Converted from DJI_0001_T.JPG by ThermoTIFF 0.1.0 using DJI Thermal SDK API 0x103. distance=20 m; humidity=55 %; emissivity=0.96; reflection=21.5 C; ambient=19 C";
+const TT_GDM = '<GDALMetadata><Item name="UNITTYPE" sample="0" role="unittype">degC</Item><Item name="thermal_conversion_contract">1.0</Item><Item name="converter">ThermoTIFF 0.2.0</Item>' +
+  '<Item name="dji_thermal_sdk_api">0x103</Item><Item name="source_file">DJI_0002_T.JPG</Item><Item name="source_sha256">' + "AB".repeat(32) + '</Item><Item name="converted_utc">2030-06-01T12:05:00Z</Item>' +
+  '<Item name="emissivity">0.9</Item><Item name="emissivity_source">user</Item><Item name="emissivity_range">0.1 1</Item><Item name="object_distance_m">30</Item><Item name="object_distance_m_source">camera</Item><Item name="object_distance_m_range">1 25</Item>' +
+  '<Item name="relative_humidity_pct">55</Item><Item name="relative_humidity_pct_source">camera</Item><Item name="reflected_temperature_c">21.5</Item><Item name="reflected_temperature_c_source">default</Item><Item name="ambient_temperature_c">18</Item><Item name="ambient_temperature_c_source">user</Item></GDALMetadata>';
 
 /* ---- Wingtra (Reader 1.5.0): a Sony JPEG after WingtraHub geotagging. DateTimeOriginal rewritten, CreateDate kept from an unset camera clock,
    APP1 rewritten with zero padding after EOI so that the MPF preview offset stays valid; the MP image list (32 bytes) is stored as a value array */
@@ -140,7 +144,7 @@ function thermalTiff(kind, pixels, opts) {
   for (let i = 0; i < W * H; i++) { if (kind === "float32") raw.writeFloatLE(pixels(i), i * 4); else raw.writeUInt16LE(pixels(i), i * 2); }
   const data = opts.comp === 8 ? zlib.deflateSync(raw) : opts.comp === 5 ? lzwLiteral(raw) : raw;
   const ifd = off => [[0x100, 3, [W]], [0x101, 3, [H]], [0x102, 3, [bits]], [0x103, 3, [opts.comp]], [0x106, 3, [1]], [0x10e, 2, "Arctic"], [0x10f, 2, "DJI"], [0x110, 2, "ExampleT"],
-    [0x111, 4, [off]], [0x115, 3, [1]], [0x116, 3, [H]], [0x117, 4, [data.length]], [0x131, 2, "11.06.01.10"]].concat(kind === "float32" ? [[0x153, 3, [3]]] : []);
+    [0x111, 4, [off]], [0x115, 3, [1]], [0x116, 3, [H]], [0x117, 4, [data.length]], [0x131, 2, "11.06.01.10"]].concat(kind === "float32" ? [[0x153, 3, [3]]] : []).concat(opts.nodata ? [[0xa481, 2, opts.nodata]] : []);
   const gps = opts.gpsOdd ? gpsBlock(50, 14, 300).concat([[0x9004, 2, "2030:06:01 12:00:00"]]) : gpsBlock(50, 14, 300);
   const len = tiffBlock(ifd(0), [dto("2030:06:01 12:00:00")], gps).length;
   return Buffer.concat([tiffBlock(ifd(len), [dto("2030:06:01 12:00:00")], gps), data]);
@@ -183,8 +187,18 @@ const CASES = [
       && r.groups.some(g => g.id === "APP4:DJI" && g.tags.some(t => t.name === "ThermalParamsPrefix" && t.value === "iirp")) && M.imageLog(r).find(c => c.column === "fpa_temp_c").note === "not-written"; }],
   ["dji_rjpeg_params3.jpg", () => djiThermalJpeg(djiApp4v3({ rh: 70, dist: 12.5, e: 0.9, refl: 23.4 }), { "drone-dji:LRFStatus": "Normal", "drone-dji:LRFTargetDistance": "61.250" }),
     r => { const P = r.summary.thermal.params; return P.relative_humidity_pct === 70 && P.object_distance_m === 12.5 && P.emissivity === 0.9 && Math.abs(P.reflected_temperature_c - 23.4) < 1e-9 && P.ambient_temperature_c == null && r.summary.lrf.measured === true && r.summary.lrf.distance === 61.25; }],
+  /* M4T and H30T (layout seen in public sample images): the same prefix and floats as ThermalParams2 but no 2c 01 20 00 at +64; and the 144-byte "hirp" APP4 of some M4T and M3TD images, not documented */
+  ["dji_rjpeg_params2_nomarker.jpg", () => djiThermalJpeg((b => { b.fill(0, 64, 68); return b; })(djiApp4v2({ amb: 21.1875, dist: 13, e: 0.95, rh: 0.5, refl: 25 })), {}),
+    r => { const P = r.summary.thermal.params; return P && P.object_distance_m === 13 && P.relative_humidity_pct === 50 && P.ambient_temperature_c === 21.19 && /recognised by the prefix and plausible values/.test(P.src); }],
+  ["dji_rjpeg_hirp.jpg", () => djiThermalJpeg((() => { const b = Buffer.alloc(144); Buffer.from([0xff, 0xd2, 0xd1, 0xff]).copy(b, 0); b.write("hirp", 4, "latin1"); b.writeUInt32LE(0x10002, 32); b.writeUInt32LE(40, 36); return b; })(), {}),
+    r => { const T = r.summary.thermal; return T.kind === "DJI R-JPEG" && !T.params && /prefix "hirp", a layout that is not documented/.test(T.encoding); }],
+  ["dji_xts_raw_app4.jpg", () => jpegSegs(tiffBlock([[0x10f, 2, "DJI"], [0x110, 2, "XT S"]], [dto("2030:06:01 12:00:00")], null), xmpPacket(DJINS, { "drone-dji:RelativeAltitude": "+60.000" }),
+      [[0xe3, Buffer.alloc(32768)]].concat(Array.from({ length: 11 }, (_, k) => [0xe4, Buffer.alloc(k < 10 ? 65533 : 655360 - 10 * 65533 + 22, 0x40)]))),
+    r => { const T = r.summary.thermal; return T && T.kind === "DJI R-JPEG" && !T.params && /in APP4 \(11 segments\) \(640 x 512\)/.test(T.encoding) && /stores no measurement parameters/.test(T.encoding); }],
   ["dji_rjpeg_params_sdk_limits.jpg", () => djiThermalJpeg(djiApp4v3({ rh: 10, dist: 12, e: 0.05, refl: 600 }), {}),
     r => { const C = r.summary.thermal.checks.map(c => c[0]); return C.includes("relative_humidity_pct") && C.includes("emissivity") && C.includes("reflected_temperature_c"); }],
+  ["flir_xmp_only.tiff", () => camTiff({ w: 64, h: 64, px: i => 6800 + i % 200, xmp: xmpPacket({ xmpDM: "http://ns.adobe.com/xmp/1.0/DynamicMedia/" }, { "xmpDM:cameraModel": "Duo Pro R" }) }),
+    r => { const T = r.summary.thermal; return T && T.kind === "thermal TIFF, 16-bit (FLIR, scale not stated)" && /Duo Pro R/.test(T.encoding) && r.summary.sensorType === "thermal_LWIR"; }],
   ["flir_tlinear.tiff", () => camTiff({ make: "FLIR", model: "Vue Pro R 640 13mm", fpx: true, w: 640, h: 512, px: i => 7000 + i % 100, xmp: xmpPacket({ Camera: CAMNS }, { "Camera:BandName": "LWIR", "Camera:CentralWavelength": "10000", "Camera:TlinearGain": "0.04" }) }),
     r => { const T = r.summary.thermal; return T && T.kind === "radiometric TIFF (FLIR TLinear)" && Math.abs(T.tempRange[0] - 6.85) < 1e-6 && Math.abs(T.tempRange[1] - (7099 * 0.04 - 273.15)) < 1e-6 && r.summary.sensorType === "thermal_LWIR"
       && Math.abs(r.summary.pixelPitch - 17) < 1e-6 && r.warnings.some(w => w.code === "focal-plane-width"); }],
@@ -211,6 +225,15 @@ const CASES = [
     r => { const T = r.summary.thermal; return T && T.kind === "ThermoTIFF" && T.thermotiff.version === "0.1.0" && T.thermotiff.sdk_api === "0x103" && T.thermotiff.source === "DJI_0001_T.JPG"
       && T.thermotiff.params.object_distance_m === 20 && T.thermotiff.params.relative_humidity_pct === 55 && T.thermotiff.params.emissivity === 0.96 && T.thermotiff.params.reflected_temperature_c === 21.5 && T.thermotiff.params.ambient_temperature_c === 19
       && T.params === null && /UNITTYPE degC/.test(T.encoding) && r.summary.sensorType === "thermal_LWIR"; }],
+  /* thermal conversion contract 1.0 (docs/thermal_conversion_contract.md): parameters, sources, ranges and the source hash as GDAL_METADATA items; values synthetic */
+  ["thermotiff_contract.tif", () => tiffBlock([[0x10e, 2, TT_DESC], [0x10f, 2, "DJI"], [0x110, 2, "ExampleT"], [0x131, 2, "ThermoTIFF 0.2.0"], [0x102, 3, [32]], [0x153, 3, [3]], [0xa480, 2, TT_GDM]], [dto("2030:06:01 12:00:00")], null),
+    r => { const T = r.summary.thermal, X = T && T.thermotiff, DG = r.groups.find(g => g.id === "Derived").tags, chk = DG.find(d => d.name === "ThermalParamsCheck");
+      return T.kind === "ThermoTIFF" && X.contract === "1.0" && X.version === "0.2.0" && X.params.emissivity === 0.9 && X.params.object_distance_m === 30 && X.params.relative_humidity_pct === 55
+        && X.param_source.emissivity === "user" && X.param_source.object_distance_m === "camera" && X.ranges.object_distance_m.join() === "1,25" && X.source_sha256 === "ab".repeat(32) && X.converted_utc === "2030-06-01T12:05:00Z"
+        && T.paramsSrc === "EXIF:IFD0:GDALMetadata (thermal conversion contract 1.0)" && chk.value === 1 && /object_distance_m: outside 1 to 25 \(range the SDK accepted/.test(chk.display)
+        && DG.some(d => d.name === "ConversionSourceSHA256" && d.value === "ab".repeat(32)); }],
+  ["other_converter_contract.tif", () => tiffBlock([[0x10f, 2, "DJI"], [0x110, 2, "ExampleT"], [0x131, 2, "ExampleConverter 3.1"], [0x102, 3, [32]], [0x153, 3, [3]], [0xa480, 2, TT_GDM.replace("ThermoTIFF 0.2.0", "ExampleConverter 3.1")]], [dto("2030:06:01 12:00:00")], null),
+    r => { const T = r.summary.thermal; return T && T.kind === "temperature TIFF (ExampleConverter)" && T.thermotiff.version === "3.1" && T.thermotiff.params.ambient_temperature_c === 18 && T.thermotiff.source === "DJI_0002_T.JPG"; }],
   ["dji_rtk_int.jpg", () => jpeg(tiffBlock([[0x10f, 2, "DJI"], [0x110, 2, "ExampleDrone"]], [dto("2030:06:01 12:00:00")], null),
     xmpPacket({ "drone-dji": "http://www.dji.com/drone-dji/1.0/" }, { "drone-dji:RtkFlag": "49", "drone-dji:RtkStdLon": "0.1", "drone-dji:RtkStdLat": "0.1", "drone-dji:RtkStdHgt": "0.2" })),
     r => r.summary.rtk.state === "int" && M.imageLog(r).find(c => c.column === "rtk_flag").value === "int"],
@@ -230,6 +253,8 @@ const CASES = [
       && r.warnings.some(w => w.code === "thermal-wrap") && r.warnings.some(w => w.code === "gps-ifd" && /0x9004/.test(w.text))],
   ["thermal_uint16_plain_T.tif", () => thermalTiff("uint16", i => 29000 + (i % 3000), { comp: 1 }),
     r => r.summary.thermal && r.summary.thermal.band.wrap === false && r.summary.thermal.band.min === 29000 && !r.warnings.some(w => w.code === "thermal-wrap" || w.code === "gps-ifd")],
+  ["thermal_float_nodata_T.tiff", () => thermalTiff("float32", i => i % 4 === 0 ? -32767 : 20 + (i % 10), { comp: 8, nodata: "-32767" }),
+    r => { const B = r.summary.thermal && r.summary.thermal.band; return B && B.min === 20 && B.max === 29 && B.nodataCount === 1024; }],
   ["thermal_float_lzw_T.tiff", () => thermalTiff("float32", i => 10 + (i % 300) / 10, { comp: 5 }),
     r => r.summary.thermal && r.summary.thermal.kind === "temperature TIFF (converter not named)" && Math.abs(r.summary.thermal.band.max - 39.9) < 1e-4 && r.summary.thermal.band.min === 10
       && /degrees Celsius/.test(r.summary.thermal.encoding) && /copied from the camera/.test(r.summary.thermal.encoding)],

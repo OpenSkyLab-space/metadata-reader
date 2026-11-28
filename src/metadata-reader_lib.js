@@ -1,5 +1,5 @@
 /*OSL-META-READER-START*/
-/* OSLMeta 1.0.0 - image metadata reader (OpenSkyLab). Pure JavaScript, no dependencies.
+/* OSLMeta 1.1.0 - image metadata reader (OpenSkyLab). Pure JavaScript, no dependencies.
    OSLMeta.parse(input, fileName, opts) -> Promise<Result>
      input: ArrayBuffer | TypedArray | Blob/File (files over 64 MB are read by byte ranges only)
      opts:  { height: flight height in m for GSD (default drone-dji:RelativeAltitude), xml: "auto"|"builtin", maxWhole: bytes }
@@ -146,7 +146,10 @@ const GEOKEY = { 1: "GeoTiffVersion", 1024: "GTModelType", 1025: "GTRasterType",
   4096: "VerticalCSType", 4097: "VerticalCitation", 4098: "VerticalDatum", 4099: "VerticalUnits" };
 /* GeoTIFF 1.1 (OGC 19-008r4) key names for the renamed keys */
 const GEOKEY11 = { 2048: "GeodeticCRSGeoKey", 2050: "GeodeticDatumGeoKey", 3072: "ProjectedCRSGeoKey", 3074: "ProjectionGeoKey", 4096: "VerticalGeoKey" };
-/* EPSG names (EPSG Geodetic Parameter Dataset) for codes common in Central European drone work */
+/* thermal conversion contract 1.0 (docs/thermal_conversion_contract.md): parameter names, with the names ThermoTIFF 0.1.0 used in ImageDescription, and the codes of the value source */
+const THERMAL_PARAMS = [["emissivity", "emissivity"], ["object_distance_m", "distance"], ["relative_humidity_pct", "humidity"], ["reflected_temperature_c", "reflection"], ["ambient_temperature_c", "ambient"]];
+const THERMAL_SOURCES = ["camera", "user", "default"];
+/* EPSG names for codes common in Central European drone work. Source: EPSG Geodetic Parameter Dataset, © IOGP, https://epsg.org/ (terms of use: https://epsg.org/terms-of-use.html) */
 const EPSG = { 4326: "WGS 84", 4258: "ETRS89", 4979: "WGS 84 (3D)", 4937: "ETRS89 (3D)", 3857: "WGS 84 / Pseudo-Mercator", 5514: "S-JTSK / Krovak East North",
   2065: "S-JTSK (Ferro) / Krovak", 4156: "S-JTSK", 32633: "WGS 84 / UTM zone 33N", 32634: "WGS 84 / UTM zone 34N", 32632: "WGS 84 / UTM zone 32N",
   25833: "ETRS89 / UTM zone 33N", 25834: "ETRS89 / UTM zone 34N", 25832: "ETRS89 / UTM zone 32N", 3035: "ETRS89-extended / LAEA Europe", 5705: "Baltic 1977 height",
@@ -372,7 +375,7 @@ async function readIFD(ctx, T, q) {
         const g = k => E2[k] ? E2[k].value : undefined;
         ctx.raster = { ifd: q.name, width: g(0x0100), height: g(0x0101), bitsPerSample: g(0x0102), compression: g(0x0103), photometric: g(0x0106), samplesPerPixel: g(0x0115) || 1,
           planar: g(0x011c) || 1, sampleFormat: g(0x0153) || 1, predictor: g(0x013d) || 1, rowsPerStrip: g(0x0116), tiled: !!E2[0x0144], tileWidth: g(0x0142), tileHeight: g(0x0143),
-          offsets: offs.map(x => x + T.base), byteCounts: cnts, complete: so.cnt === offs.length, littleEndian: T.le };
+          offsets: offs.map(x => x + T.base), byteCounts: cnts, complete: so.cnt === offs.length, littleEndian: T.le, nodata: g(0xa481) != null && String(g(0xa481)).trim() !== "" && isFinite(+g(0xa481)) ? +g(0xa481) : null };
       }
     }
   }
@@ -971,7 +974,13 @@ async function jpegSegment(ctx, m, d, dOff, iccChunks, seen) {
     const n = m - 0xe0;
     seen.app[n] = (seen.app[n] || 0) + 1;
     if (n === 3 && dji) { ctx.info.djiThermal = Object.assign(ctx.info.djiThermal || {}, { app3: ((ctx.info.djiThermal || {}).app3 || 0) + d.length }); return { label: "APP3 ThermalData", kind: "thermal", note: "DJI raw thermal data (not decoded)" }; }
-    if (n === 4 && dji) { const P = djiThermalParams(ctx, d, dOff); ctx.info.djiThermal = Object.assign(ctx.info.djiThermal || {}, { app4: d.length, params: P }); return { label: "APP4 " + (P.variant || "ThermalParams"), kind: "thermal", note: P.variant ? "DJI measurement parameters" + (P.prefix ? ", prefix \"" + P.prefix + "\"" : "") : "DJI, layout not recognised (not decoded)" }; }
+    if (n === 4 && dji) {
+      // the XT S keeps its raw values in a run of APP4 segments; other cameras write one APP4 with the parameters. The first decoded parameters are kept.
+      const P = djiThermalParams(ctx, d, dOff), T0 = ctx.info.djiThermal || {}, keep = T0.params && T0.params.variant ? T0.params : P;
+      if (!P.variant && !P.unknownPrefix && d.length >= 8 && d[0] === 0xff && d[1] === 0xd2 && d[2] === 0xd1 && d[3] === 0xff && /^[a-z]{4}$/.test(latin1(d, 4, 4))) P.unknownPrefix = latin1(d, 4, 4);
+      ctx.info.djiThermal = Object.assign(T0, { app4: (T0.app4 || 0) + d.length, app4n: (T0.app4n || 0) + 1, params: keep });
+      return { label: "APP4 " + (P.variant || "ThermalParams"), kind: "thermal", note: P.variant ? "DJI measurement parameters" + (P.prefix ? ", prefix \"" + P.prefix + "\"" : "") + (P.layoutInferred ? "; layout recognised by the prefix and plausible values (no ThermalParams2 marker)" : "")
+        : P.unknownPrefix ? "DJI, prefix \"" + P.unknownPrefix + "\" with a layout that is not documented (not decoded)" : "DJI, layout not recognised (not decoded)" }; }
     if (n === 5 && dji) { ctx.info.djiThermal = Object.assign(ctx.info.djiThermal || {}, { app5: d.length }); return { label: "APP5 ThermalCalibration", kind: "thermal", note: "DJI calibration (not decoded; used by the DJI Thermal SDK)" }; }
     if (n === 6 && s16.startsWith("DJI_DTAT")) return { label: "APP6 DJI_DTAT", kind: "thermal", note: "DJI (not decoded)" };
     if (n === 6 && s16.startsWith("GoPro")) return { label: "APP6 GoPro", note: "GoPro GPMF (not decoded)" };
@@ -1042,6 +1051,15 @@ function djiThermalParams(ctx, d, dOff) {
     put("RelativeHumidity", b + 12, rh, rh != null ? num(rnd(rh * 100, 4)) + " %" : null, "float");
     put("ReflectedTemperature", b + 16, P.reflected, P.reflected != null ? P.reflected.toFixed(1) + " C" : null, "float");
     if (b + 0x65 + 16 <= L) { const s = cstr(d.subarray(b + 0x65, b + 0x65 + 16)); if (s) put("IDString", b + 0x65, s, s, "string"); }
+  } else if (L >= 52 && at(0, [0xff, 0xd2, 0xd1, 0xff]) && /^[a-z]{4}$/.test(latin1(d, 4, 4)) && (() => { const a = f32(32), r = f32(36), e = f32(40), h = f32(44), t = f32(48);
+      return e >= 0.1 && e <= 1 && h >= 0 && h <= 1 && r >= 0.5 && r <= 1000 && [a, t].every(x => x != null && x >= -60 && x <= 600); })()) {
+    /* M4T and H30T: the ThermalParams2 values after the same 32-byte prefix as the M3T, but without the 2c 01 20 00 marker at +64 by which ExifTool and the
+       other branch recognise the layout. Recognised here by the prefix and plausible values; marked as inferred until a decoder confirms it. */
+    const b = 32; P.variant = "ThermalParams2"; P.layoutInferred = true; prefix(b);
+    P.ambient = f32(b); P.distance = f32(b + 4); P.emissivity = f32(b + 8); const rh = f32(b + 12); P.rh = rh * 100; P.reflected = f32(b + 16);
+    put("AmbientTemperature", b, P.ambient, P.ambient.toFixed(1) + " C", "float"); put("ObjectDistance", b + 4, P.distance, P.distance.toFixed(1) + " m", "float");
+    put("Emissivity", b + 8, P.emissivity, P.emissivity.toFixed(2), "float"); put("RelativeHumidity", b + 12, rh, num(rnd(rh * 100, 4)) + " %", "float");
+    put("ReflectedTemperature", b + 16, P.reflected, P.reflected.toFixed(1) + " C", "float");
   } else if (L >= 44 && at(32, [0xaa, 0x55, 0x38, 0x00])) {
     const b = 32; P.variant = "ThermalParams3"; prefix(b);
     P.rh = u16(b + 4); P.distance = u16(b + 6) / 10; P.emissivity = u16(b + 8) / 100; P.reflected = u16(b + 10) / 10;
@@ -1148,15 +1166,18 @@ async function bandStats(ctx) {
     buf.set(d.subarray(0, Math.min(d.length, buf.length - o)), o); o += d.length;
   }
   if (o < buf.length) return null;
-  const dv = new DataView(buf.buffer), le = R.littleEndian, n = W * H; let mn = Infinity, mx = -Infinity, sum = 0, nan = 0; const hist = new Array(16).fill(0);
+  const dv = new DataView(buf.buffer), le = R.littleEndian, n = W * H; let mn = Infinity, mx = -Infinity, sum = 0, nan = 0, nd = 0; const hist = new Array(16).fill(0);
   let prevRow = 0;
   for (let i = 0; i < n; i++) {
     let v = kind === "float32" ? dv.getFloat32(i * 4, le) : kind === "int16" ? dv.getInt16(i * 2, le) : dv.getUint16(i * 2, le);
     if (R.predictor === 2) { if (i % W) { v = (v + prevRow) & 0xffff; if (kind === "int16" && v > 32767) v -= 65536; dv.setUint16(i * 2, v & 0xffff, le); } prevRow = v & 0xffff; }
     if (!isFinite(v)) { nan++; continue; }
+    if (R.nodata != null && v === (kind === "float32" ? Math.fround(R.nodata) : R.nodata)) { nd++; continue; }   // GDAL_NODATA (e.g. -32767 outside an orthomosaic) is not a value
     if (v < mn) mn = v; if (v > mx) mx = v; sum += v; if (kind === "uint16") hist[v >> 12]++;
   }
-  const st = { kind, width: W, height: H, min: mn, max: mx, mean: n - nan ? sum / (n - nan) : null, nan };
+  if (mn === Infinity) return null;
+  const st = { kind, width: W, height: H, min: mn, max: mx, mean: n - nan - nd ? sum / (n - nan - nd) : null, nan };
+  if (nd) { st.nodata = R.nodata; st.nodataCount = nd; }
   if (kind === "uint16") { st.hist = hist; const f = a => a.reduce((x, y) => x + y, 0) / n; st.wrap = f(hist.slice(0, 2)) > 0.02 && f(hist.slice(14)) > 0.02 && f(hist.slice(5, 11)) < 0.005; }
   return st;
 }
@@ -2181,8 +2202,13 @@ function derive(result, opts, pending) {
   const r6 = x => x == null ? null : rnd(x, 6), r2 = x => x == null ? null : rnd(x, 2); /* float32 Kelvin - 273.15 carries noise below 0.01 K */
   if (info.djiThermal) {
     const P = info.djiThermal.params, a3 = info.djiThermal.app3;
-    S.thermal = { kind: "DJI R-JPEG", parts: info.djiThermal, encoding: "radiometric JPEG (DJI R-JPEG): 16-bit raw values in APP3" + (a3 && S.width && S.height && a3 === S.width * S.height * 2 ? " (" + S.width + " x " + S.height + ")" : "") + ", converted to temperature only by the DJI Thermal SDK", encodingSrc: "JPEG APP3 ThermalData, APP4 " + ((P && P.variant) || "ThermalParams") };
-    if (P && P.variant && !P.raw) S.thermal.params = { emissivity: r6(P.emissivity), object_distance_m: r6(P.distance), relative_humidity_pct: P.rh == null ? null : rnd(P.rh, 3), reflected_temperature_c: r2(P.reflected), ambient_temperature_c: r2(P.ambient), src: "APP4:DJI (" + P.variant + (P.inferred ? "; scales inferred from the DJI defaults" : "") + ")" };
+    const a4 = info.djiThermal.app4 || 0, rawIn4 = (info.djiThermal.app4n || 0) > 1 && a4 > 65536, px = (S.width || 0) * (S.height || 0);
+    // a raw image of w x h 16-bit values: the APP3 (or, for the XT S, the run of APP4 segments) holds w*h*2 bytes, possibly plus a small header
+    const rawTxt = n => { const w = [[640, 512], [1280, 1024], [336, 256], [160, 120]].find(([x, y]) => n >= x * y * 2 && n <= x * y * 2 + 64); return w ? " (" + w[0] + " x " + w[1] + ")" : ""; };
+    const pNote = P && P.variant ? "" : rawIn4 ? "; the camera stores no measurement parameters (APP4 holds the raw values)" : P && P.unknownPrefix ? "; measurement parameters in APP4 with prefix \"" + P.unknownPrefix + "\", a layout that is not documented (not read)" : "; measurement parameters not found";
+    S.thermal = { kind: "DJI R-JPEG", parts: info.djiThermal, encoding: "radiometric JPEG (DJI R-JPEG): 16-bit raw values in " + (rawIn4 ? "APP4 (" + info.djiThermal.app4n + " segments)" + rawTxt(a4) : "APP3" + (a3 && px && a3 === px * 2 ? " (" + S.width + " x " + S.height + ")" : rawTxt(a3 || 0))) + ", converted to temperature only by the DJI Thermal SDK" + pNote,
+      encodingSrc: rawIn4 ? "JPEG APP4 (raw values)" : "JPEG APP3 ThermalData, APP4 " + ((P && P.variant) || "ThermalParams") };
+    if (P && P.variant && !P.raw) S.thermal.params = { emissivity: r6(P.emissivity), object_distance_m: r6(P.distance), relative_humidity_pct: P.rh == null ? null : rnd(P.rh, 3), reflected_temperature_c: r2(P.reflected), ambient_temperature_c: r2(P.ambient), src: "APP4:DJI (" + P.variant + (P.inferred ? "; scales inferred from the DJI defaults" : "") + (P.layoutInferred ? "; layout without the ThermalParams2 marker, recognised by the prefix and plausible values" : "") + ")" };
     const sid = V("SensorID", /^APP7:DJI$/) || info.djiSensorIdText; if (sid) S.thermal.sensorId = sid;
   } else if (info.flirFFF && info.flirFFF.cam) {
     const C = info.flirFFF.cam, R = info.flirFFF.raw;
@@ -2192,15 +2218,31 @@ function derive(result, opts, pending) {
     if (C.CameraTemperatureRangeMin != null) S.thermal.range = [rnd(C.CameraTemperatureRangeMin, 2), rnd(C.CameraTemperatureRangeMax, 2)];
     if (C.PlanckB) D("PeakSpectralSensitivity", rnd(14387.6515 / C.PlanckB, 3), (14387.6515 / C.PlanckB).toFixed(1) + " um", ["APP1:FLIR:PlanckB"], "14387.6515 / PlanckB (ExifTool composite)");
   } else if (info.flir) S.thermal = { kind: "FLIR radiometric JPEG", parts: { flir: info.flir } };
-  /* temperature TIFF written by ThermoTIFF (J. Rous): Software "ThermoTIFF x", float32 degC, conversion parameters in ImageDescription */
+  /* temperature TIFF written by ThermoTIFF (J. Rous) or another converter that follows the OpenSkyLab thermal conversion contract (docs/thermal_conversion_contract.md):
+     ThermoTIFF 0.1.0 writes the conversion parameters as text in ImageDescription; contract 1.0 writes them as items of GDAL_METADATA, with the source of each value,
+     the SHA-256 of the source R-JPEG and the parameter ranges the SDK accepted. Both are read; the GDAL_METADATA items win where both exist. */
   const sw0 = String(V("Software", /^EXIF:IFD0$/) || ""), desc0 = String(V("ImageDescription", /^EXIF:IFD0$/) || ""), gdm = String(V("GDALMetadata", /^EXIF:IFD0$/) || "");
-  if (!S.thermal && /^(TIFF|BigTIFF)$/.test(result.file.type) && (/^ThermoTIFF\b/.test(sw0) || / by ThermoTIFF \S+ using DJI Thermal SDK/.test(desc0))) {
+  const GI = {}; for (const m of gdm.matchAll(/<Item\s+name="([^"]+)"([^>]*)>([^<]*)<\/Item>/g)) if (!/\bsample=/.test(m[2])) GI[m[1]] = m[3].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&").trim();
+  const contract = GI.thermal_conversion_contract || null, conv = GI.converter || (/^ThermoTIFF\b/.test(sw0) ? sw0 : "");
+  if (!S.thermal && /^(TIFF|BigTIFF)$/.test(result.file.type) && (/^ThermoTIFF\b/.test(sw0) || / by ThermoTIFF \S+ using DJI Thermal SDK/.test(desc0) || contract)) {
     const m = /Converted from (.+?) by ThermoTIFF (\S+) using DJI Thermal SDK API (\S+?)\.\s/.exec(desc0) || [], pv = k => { const x = new RegExp("(?:^|[;.]\\s*)" + k + "=([-+]?[\\d.]+(?:[eE][-+]?\\d+)?)").exec(desc0); return x ? +x[1] : null; };
-    S.thermal = { kind: "ThermoTIFF", encoding: "TIFF float32, degrees Celsius" + (/UNITTYPE[^>]*>\s*degC/.test(gdm) ? " (GDAL_METADATA UNITTYPE degC)" : "") + ", converted from a DJI R-JPEG by ThermoTIFF" + (m[2] ? " " + m[2] : "") + " with the DJI Thermal SDK" + (m[3] ? " (API " + m[3] + ")" : ""), encodingSrc: "EXIF:IFD0:ImageDescription, Software, GDALMetadata",
-      thermotiff: { version: m[2] || (/^ThermoTIFF\s+(\S+)/.exec(sw0) || [])[1] || null, sdk_api: m[3] || null, source: m[1] || null,
-        params: { emissivity: pv("emissivity"), object_distance_m: pv("distance"), relative_humidity_pct: pv("humidity"), reflected_temperature_c: pv("reflection"), ambient_temperature_c: pv("ambient") } } };
+    const gn = k => GI[k] != null && GI[k] !== "" && isFinite(+GI[k]) ? +GI[k] : null, isTT = /^ThermoTIFF\b/.test(conv) || !!m[2], convName = (/^(\S+)/.exec(conv) || [])[1] || (isTT ? "ThermoTIFF" : "");
+    const params = {}, psrc = {}, ranges = {};
+    for (const [k, old] of THERMAL_PARAMS) {
+      params[k] = gn(k) != null ? gn(k) : pv(old);
+      if (THERMAL_SOURCES.includes(GI[k + "_source"])) psrc[k] = GI[k + "_source"];
+      const rg = String(GI[k + "_range"] || "").trim().split(/[\s,;]+/).map(Number); if (rg.length === 2 && rg.every(isFinite)) ranges[k] = rg;
+    }
+    const ver = (/^\S+\s+(\S+)/.exec(conv) || [])[1] || m[2] || null, api = GI.dji_thermal_sdk_api || m[3] || null, srcFile = GI.source_file || m[1] || null;
+    const tt = { converter: convName || "unnamed converter", version: ver, sdk_api: api, source: srcFile, params, contract };
+    if (Object.keys(psrc).length) tt.param_source = psrc; if (Object.keys(ranges).length) tt.ranges = ranges;
+    if (/^[0-9a-f]{64}$/i.test(GI.source_sha256 || "")) tt.source_sha256 = GI.source_sha256.toLowerCase(); if (GI.converted_utc) tt.converted_utc = GI.converted_utc;
+    const where = contract ? "EXIF:IFD0:GDALMetadata (thermal conversion contract " + contract + ")" : "EXIF:IFD0:ImageDescription";
+    S.thermal = { kind: isTT ? "ThermoTIFF" : "temperature TIFF (" + tt.converter + ")", encoding: "TIFF float32, degrees Celsius" + (/UNITTYPE[^>]*>\s*degC/.test(gdm) ? " (GDAL_METADATA UNITTYPE degC)" : "") + ", converted from a DJI R-JPEG by " + tt.converter + (ver ? " " + ver : "") + (api ? " with the DJI Thermal SDK (API " + api + ")" : ""), encodingSrc: where + ", Software, GDALMetadata",
+      thermotiff: tt, paramsSrc: where };
     S.thermal.params = null; /* the TIFF holds the parameters used in the conversion, not those set at capture */
-    D("TemperatureTIFF", "ThermoTIFF", "degrees Celsius, float32; ThermoTIFF " + (S.thermal.thermotiff.version || "?") + ", DJI Thermal SDK API " + (S.thermal.thermotiff.sdk_api || "?"), ["EXIF:IFD0:Software", "EXIF:IFD0:ImageDescription"]);
+    D("TemperatureTIFF", tt.converter, "degrees Celsius, float32; " + tt.converter + " " + (ver || "?") + (api ? ", DJI Thermal SDK API " + api : "") + (contract ? "; thermal conversion contract " + contract : ""), ["EXIF:IFD0:Software", where]);
+    if (tt.source_sha256) D("ConversionSourceSHA256", tt.source_sha256, tt.source_sha256 + (srcFile ? " (" + srcFile + ")" : ""), [where], "SHA-256 of the R-JPEG the TIFF was converted from; compared with the loaded R-JPEGs in the conversion card (OpenSkyLab check)");
   }
   /* thermal TIFFs from converters that do not name themselves (checked: DJI Image Processor 1.7.5 by Miro Rava, float32 LZW; ThermoConverter 1.8 by VantageUAV,
      uint16 Deflate). Both copy Software (camera firmware) and ImageDescription (palette name) from the R-JPEG, and store no measurement parameters. */
@@ -2234,14 +2276,21 @@ function derive(result, opts, pending) {
       S.thermal = { kind: "thermal TIFF, 16-bit raw counts (FLIR)", encoding: "TIFF uint16, one band, raw sensor counts (no TlinearGain in the file); converting them to temperature needs the Planck constants of the camera, which this TIFF does not hold (the radiometric JPEG of the same camera does).", encodingSrc: "EXIF:IFD0:Make; no XMP Camera:TlinearGain", params: null, checks: [], band };
       D("ThermalTIFF16", band.kind, band.kind + ", " + num(band.min) + " … " + num(band.max) + "; raw counts, Planck constants not in the file", ["EXIF:IFD0:BitsPerSample", "pixel values"]); }
   }
+  /* 16-bit TIFF of a FLIR camera with no EXIF Make or Model, only XMP xmpDM:CameraModel (seen: a Duo Pro R TIFF re-tagged by ExifTool in a published repository);
+     the pixel values are the camera's 16-bit output, whose scale the file does not state */
+  const dmModel = String(V("CameraModel", /^XMP/) || "").trim(), dmBps = V("BitsPerSample", /^EXIF:IFD0$/), dmSpp = V("SamplesPerPixel", /^EXIF:IFD0$/);
+  if (!S.thermal && /^(TIFF|BigTIFF)$/.test(result.file.type) && !S.make && /\b(duo pro r|vue pro r?|boson|tau ?2|xt2|zenmuse xt)\b/i.test(dmModel) && String(dmBps) === "16" && (dmSpp == null || +dmSpp === 1)) {
+    S.thermal = { kind: "thermal TIFF, 16-bit (FLIR, scale not stated)", encoding: "TIFF 16-bit, one band, from a FLIR " + dmModel + " (XMP xmpDM:CameraModel; no EXIF Make or Model)" + (band ? ", values " + num(band.min) + " … " + num(band.max) : "") + "; the file states neither a TlinearGain nor Planck constants, so the scale is not known: FLIR writes either TLinear values (0.04 K or 0.4 K per step) or raw counts.", encodingSrc: "XMP:xmpDM:CameraModel, EXIF:IFD0:BitsPerSample", params: null, checks: [], band: band || null };
+    D("ThermalTIFF16", "uint16", "uint16; FLIR " + dmModel + " (XMP only)" + (band ? ", " + num(band.min) + " … " + num(band.max) : "") + "; scale to temperature not stated", ["XMP:xmpDM:CameraModel", "EXIF:IFD0:BitsPerSample"]);
+  }
   /* ImageJ re-saves (Workswell WIRIS radiometric TIFF in a published data set): the camera's metadata are gone */
   if (/^(TIFF|BigTIFF)$/.test(result.file.type) && /^ImageJ=/.test(desc0)) { const ij = /ImageJ=([^\n]*)/.exec(desc0)[1].trim(); D("ImageJ", ij, "saved by ImageJ " + ij + (S.make ? "" : "; no camera make, model, time or position left in the file"), ["EXIF:IFD0:ImageDescription"], "ImageJ writes its own description (and IJMetadata) and keeps no EXIF or XMP of the original"); }
-  if (band && !S.thermal && band.kind) D("BandStatistics", band.kind, band.kind + ", min " + num(rnd(band.min, 3)) + ", max " + num(rnd(band.max, 3)) + (band.mean != null ? ", mean " + num(rnd(band.mean, 3)) : ""), ["pixel values"]);
-  else if (band && S.thermal && S.thermal.kind === "ThermoTIFF") { S.thermal.band = band; D("TemperatureRange", [band.min, band.max], num(rnd(band.min, 2)) + " … " + num(rnd(band.max, 2)) + " °C" + (band.mean != null ? " (mean " + num(rnd(band.mean, 2)) + ")" : ""), ["pixel values"]); }
+  if (band && !S.thermal && band.kind) D("BandStatistics", band.kind, band.kind + ", min " + num(rnd(band.min, 3)) + ", max " + num(rnd(band.max, 3)) + (band.mean != null ? ", mean " + num(rnd(band.mean, 3)) : "") + (band.nodataCount ? "; " + band.nodataCount + " pixels of no data (" + num(band.nodata) + ") left out" : ""), ["pixel values"].concat(band.nodataCount ? ["EXIF:IFD0:GDALNoData"] : []));
+  else if (band && S.thermal && S.thermal.thermotiff) { S.thermal.band = band; D("TemperatureRange", [band.min, band.max], num(rnd(band.min, 2)) + " … " + num(rnd(band.max, 2)) + " °C" + (band.mean != null ? " (mean " + num(rnd(band.mean, 2)) + ")" : ""), ["pixel values"]); }
   /* EXIF tags written into the GPS IFD (ThermoConverter): CreateDate, FocalLength, BodySerialNumber and others with IDs outside the GPS table */
   { const g = result.groups.find(x => x.id === "EXIF:GPS"), odd = g ? g.tags.filter(t => /^Tag 0x([89a-f][0-9a-f]{3})$/i.test(t.name)) : [];
     if (odd.length) result.warnings.push({ code: "gps-ifd", text: "EXIF tags in the GPS IFD (" + odd.map(t => t.name.replace("Tag ", "")).join(", ") + "): the writing program put Exif tags there; readers that expect GPS tags ignore them", offset: null }); }
-  if (S.thermal && S.thermal.kind !== "ThermoTIFF" && !S.thermal.band) D("RadiometricJPEG", S.thermal.kind, S.thermal.kind + (S.thermal.params ? " (measurement parameters read; temperatures not computed)" : " (temperatures not computed; use the vendor SDK)"), ["JPEG APP segments"]);
+  if (S.thermal && !S.thermal.thermotiff && !S.thermal.band) D("RadiometricJPEG", S.thermal.kind, S.thermal.kind + (S.thermal.params ? " (measurement parameters read; temperatures not computed)" : " (temperatures not computed; use the vendor SDK)"), ["JPEG APP segments"]);
   /* laser rangefinder (DJI XMP): status Normal with distance 0 = no measurement */
   const lrfS = V("LRFStatus", DJI), lrfD = toNum(V("LRFTargetDistance", DJI));
   if (lrfS != null || isNum(lrfD)) {
@@ -2252,19 +2301,22 @@ function derive(result, opts, pending) {
   /* measurement parameters: limits and agreement with the flight */
   const TP = S.thermal && (S.thermal.params || (S.thermal.thermotiff && S.thermal.thermotiff.params));
   if (TP) {
-    const chk = [], e = TP.emissivity, dd = TP.object_distance_m, rh = TP.relative_humidity_pct, dji = /^DJI|ThermoTIFF/.test(S.thermal.kind);
+    const chk = [], e = TP.emissivity, dd = TP.object_distance_m, rh = TP.relative_humidity_pct, dji = /^DJI|ThermoTIFF/.test(S.thermal.kind) || !!(S.thermal.thermotiff && S.thermal.thermotiff.sdk_api), RG = (S.thermal.thermotiff && S.thermal.thermotiff.ranges) || {};
     if (e != null && !(e > 0 && e <= 1)) chk.push(["emissivity", "outside 0-1"]);
     else if (e === 1) chk.push(["emissivity", "1.00: blackbody (brightness) temperature, no emissivity correction"]);
-    if (dd != null && dji && (dd < 1 || dd > 25)) chk.push(["object_distance_m", "outside 1-25 m (DJI Thermal SDK; ThermoTIFF does not trust the correction above 25 m)"]);
+    // a range the SDK reported for this camera (contract: <name>_range) replaces the fixed DJI limits from the public documentation
+    const out = (k, v) => RG[k] && v != null && (v < RG[k][0] || v > RG[k][1]) ? chk.push([k, "outside " + num(RG[k][0]) + " to " + num(RG[k][1]) + " (range the SDK accepted for this camera)"]) : 0;
+    for (const [k, v] of [["emissivity", e], ["object_distance_m", dd], ["relative_humidity_pct", rh], ["reflected_temperature_c", TP.reflected_temperature_c]]) out(k, v);
+    if (dd != null && dji && !RG.object_distance_m && (dd < 1 || dd > 25)) chk.push(["object_distance_m", "outside 1-25 m (DJI Thermal SDK; ThermoTIFF does not trust the correction above 25 m)"]);
     if (rh != null && !(rh >= 0 && rh <= 100)) chk.push(["relative_humidity_pct", "outside 0-100 %"]);
-    else if (rh != null && dji && rh < 20) chk.push(["relative_humidity_pct", "below 20 % (DJI Thermal SDK accepts 20-100 %)"]);
-    if (e != null && dji && e > 0 && e < 0.1) chk.push(["emissivity", "below 0.10 (DJI Thermal SDK accepts 0.10-1.00)"]);
+    else if (rh != null && dji && !RG.relative_humidity_pct && rh < 20) chk.push(["relative_humidity_pct", "below 20 % (DJI Thermal SDK accepts 20-100 %)"]);
+    if (e != null && dji && !RG.emissivity && e > 0 && e < 0.1) chk.push(["emissivity", "below 0.10 (DJI Thermal SDK accepts 0.10-1.00)"]);
     const rt = TP.reflected_temperature_c;
-    if (rt != null && dji && (rt < -40 || rt > 500)) chk.push(["reflected_temperature_c", "outside -40 to 500 °C (DJI Thermal SDK)"]);
+    if (rt != null && dji && !RG.reflected_temperature_c && (rt < -40 || rt > 500)) chk.push(["reflected_temperature_c", "outside -40 to 500 °C (DJI Thermal SDK)"]);
     const hRef = S.lrf && S.lrf.measured ? S.lrf.distance : S.altRel != null && S.altRel > 0 ? S.altRel : null;
-    if (dd != null && hRef != null && S.thermal.kind !== "ThermoTIFF") { const want = dji ? Math.min(hRef, 25) : hRef; if (Math.abs(dd - want) > Math.max(2, 0.2 * want)) chk.push(["object_distance_m", num(dd) + " m set in the camera; " + (S.lrf && S.lrf.measured ? "laser rangefinder " : "height above take-off ") + num(rnd(hRef, 1)) + " m" + (dji && hRef > 25 ? " (SDK limit 25 m)" : "")]); }
+    if (dd != null && hRef != null && !S.thermal.thermotiff) { const want = dji ? Math.min(hRef, 25) : hRef; if (Math.abs(dd - want) > Math.max(2, 0.2 * want)) chk.push(["object_distance_m", num(dd) + " m set in the camera; " + (S.lrf && S.lrf.measured ? "laser rangefinder " : "height above take-off ") + num(rnd(hRef, 1)) + " m" + (dji && hRef > 25 ? " (SDK limit 25 m)" : "")]); }
     S.thermal.checks = chk;
-    D("ThermalParamsCheck", chk.length ? chk.length : 0, chk.length ? chk.map(c => c[0] + ": " + c[1]).join("; ") : "within limits", [TP === S.thermal.params ? S.thermal.params.src : "EXIF:IFD0:ImageDescription"], "emissivity 0-1, humidity 0-100 %; DJI Thermal SDK: emissivity 0.10-1.00, distance 1-25 m, humidity 20-100 %, reflected -40 to 500 °C; distance compared with the laser rangefinder or the height above take-off");
+    D("ThermalParamsCheck", chk.length ? chk.length : 0, chk.length ? chk.map(c => c[0] + ": " + c[1]).join("; ") : "within limits", [TP === S.thermal.params ? S.thermal.params.src : S.thermal.paramsSrc || "EXIF:IFD0:ImageDescription"], "emissivity 0-1, humidity 0-100 %; DJI Thermal SDK: emissivity 0.10-1.00, distance 1-25 m, humidity 20-100 %, reflected -40 to 500 °C; distance compared with the laser rangefinder or the height above take-off");
   }
   S.sensorType = S.thermal || (S.band && (/^LWIR$/i.test(S.band.name) || (S.band.wl || 0) >= 7000)) ? "thermal_LWIR" : S.band && !(/,/.test(S.band.name) && (S.channels === 3 || result.file.type === "JPEG")) ? "multispectral" : (S.channels === 3 || result.file.type === "JPEG" || result.file.type === "HEIC") ? "RGB" : null;
   /* JPEG quality */
@@ -2339,7 +2391,7 @@ function imageLog(result) {
   if (S.irradiance) R("irradiance_dls", S.irradiance.value, S.irradiance.unit && S.irradiance.raw !== S.irradiance.value ? "derived" : "file", S.irradiance.src, S.irradiance.unit ? "" : "unit-unknown");
   else R("irradiance_dls", "", "missing", "", S.band ? "" : "na");
   if (S.thermal && S.sensorTemp != null) R("fpa_temp_c", S.sensorTemp, "file", "XMP:Camera:SensorTemperature");
-  else R("fpa_temp_c", "", "missing", "", S.thermal ? (S.sensorTempInvalid ? "invalid" : /^DJI|^ThermoTIFF/.test(S.thermal.kind) ? "not-written" : "sdk") : "na"); R("shutter_flag", "", "missing", "", S.thermal ? "sdk" : "na");
+  else R("fpa_temp_c", "", "missing", "", S.thermal ? (S.sensorTempInvalid ? "invalid" : /^DJI|^ThermoTIFF/.test(S.thermal.kind) || S.thermal.thermotiff ? "not-written" : "sdk") : "na"); R("shutter_flag", "", "missing", "", S.thermal ? "sdk" : "na");
   const aux = [[S.make, S.model].filter(Boolean).join(" "), S.software].filter(Boolean).join("; ");
   R("aux", aux, "file", "EXIF:IFD0:Make, Model, Software");
   return out;
