@@ -187,8 +187,18 @@ const CASES = [
       && r.groups.some(g => g.id === "APP4:DJI" && g.tags.some(t => t.name === "ThermalParamsPrefix" && t.value === "iirp")) && M.imageLog(r).find(c => c.column === "fpa_temp_c").note === "not-written"; }],
   ["dji_rjpeg_params3.jpg", () => djiThermalJpeg(djiApp4v3({ rh: 70, dist: 12.5, e: 0.9, refl: 23.4 }), { "drone-dji:LRFStatus": "Normal", "drone-dji:LRFTargetDistance": "61.250" }),
     r => { const P = r.summary.thermal.params; return P.relative_humidity_pct === 70 && P.object_distance_m === 12.5 && P.emissivity === 0.9 && Math.abs(P.reflected_temperature_c - 23.4) < 1e-9 && P.ambient_temperature_c == null && r.summary.lrf.measured === true && r.summary.lrf.distance === 61.25; }],
+  /* M4T and H30T (layout seen in public sample images): the same prefix and floats as ThermalParams2 but no 2c 01 20 00 at +64; and the 144-byte "hirp" APP4 of some M4T and M3TD images, not documented */
+  ["dji_rjpeg_params2_nomarker.jpg", () => djiThermalJpeg((b => { b.fill(0, 64, 68); return b; })(djiApp4v2({ amb: 21.1875, dist: 13, e: 0.95, rh: 0.5, refl: 25 })), {}),
+    r => { const P = r.summary.thermal.params; return P && P.object_distance_m === 13 && P.relative_humidity_pct === 50 && P.ambient_temperature_c === 21.19 && /recognised by the prefix and plausible values/.test(P.src); }],
+  ["dji_rjpeg_hirp.jpg", () => djiThermalJpeg((() => { const b = Buffer.alloc(144); Buffer.from([0xff, 0xd2, 0xd1, 0xff]).copy(b, 0); b.write("hirp", 4, "latin1"); b.writeUInt32LE(0x10002, 32); b.writeUInt32LE(40, 36); return b; })(), {}),
+    r => { const T = r.summary.thermal; return T.kind === "DJI R-JPEG" && !T.params && /prefix "hirp", a layout that is not documented/.test(T.encoding); }],
+  ["dji_xts_raw_app4.jpg", () => jpegSegs(tiffBlock([[0x10f, 2, "DJI"], [0x110, 2, "XT S"]], [dto("2030:06:01 12:00:00")], null), xmpPacket(DJINS, { "drone-dji:RelativeAltitude": "+60.000" }),
+      [[0xe3, Buffer.alloc(32768)]].concat(Array.from({ length: 11 }, (_, k) => [0xe4, Buffer.alloc(k < 10 ? 65533 : 655360 - 10 * 65533 + 22, 0x40)]))),
+    r => { const T = r.summary.thermal; return T && T.kind === "DJI R-JPEG" && !T.params && /in APP4 \(11 segments\) \(640 x 512\)/.test(T.encoding) && /stores no measurement parameters/.test(T.encoding); }],
   ["dji_rjpeg_params_sdk_limits.jpg", () => djiThermalJpeg(djiApp4v3({ rh: 10, dist: 12, e: 0.05, refl: 600 }), {}),
     r => { const C = r.summary.thermal.checks.map(c => c[0]); return C.includes("relative_humidity_pct") && C.includes("emissivity") && C.includes("reflected_temperature_c"); }],
+  ["flir_xmp_only.tiff", () => camTiff({ w: 64, h: 64, px: i => 6800 + i % 200, xmp: xmpPacket({ xmpDM: "http://ns.adobe.com/xmp/1.0/DynamicMedia/" }, { "xmpDM:cameraModel": "Duo Pro R" }) }),
+    r => { const T = r.summary.thermal; return T && T.kind === "thermal TIFF, 16-bit (FLIR, scale not stated)" && /Duo Pro R/.test(T.encoding) && r.summary.sensorType === "thermal_LWIR"; }],
   ["flir_tlinear.tiff", () => camTiff({ make: "FLIR", model: "Vue Pro R 640 13mm", fpx: true, w: 640, h: 512, px: i => 7000 + i % 100, xmp: xmpPacket({ Camera: CAMNS }, { "Camera:BandName": "LWIR", "Camera:CentralWavelength": "10000", "Camera:TlinearGain": "0.04" }) }),
     r => { const T = r.summary.thermal; return T && T.kind === "radiometric TIFF (FLIR TLinear)" && Math.abs(T.tempRange[0] - 6.85) < 1e-6 && Math.abs(T.tempRange[1] - (7099 * 0.04 - 273.15)) < 1e-6 && r.summary.sensorType === "thermal_LWIR"
       && Math.abs(r.summary.pixelPitch - 17) < 1e-6 && r.warnings.some(w => w.code === "focal-plane-width"); }],

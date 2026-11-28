@@ -16,6 +16,11 @@ Each entry names the versions of the parser (OSLMeta), the flight log module (OS
   - `provenance.json`: each TIFF is linked to its R-JPEG (`activities[].derivations[]`: `matched_by` and whether each hash was verified; added to the draft schema). TIFFs loaded without their log or record still give a conversion activity.
   - The note on DJI R-JPEGs links to ThermoTIFF for the conversion.
   - Checked locally on the real ThermoTIFF 0.1.0 run (three M3T images): three pairs by file name, humidity 20 % vs 50 % and emissivity 0.8 vs 0.95 in the camera, one oblique image clipped at −20 °C; and with a contract log built from the same files: pairing by SHA-256, one deliberately wrong output hash reported.
+- Thermal images, from public sample images of other cameras (read by the reader and compared with ExifTool where it decodes them):
+  - DJI M4T and H30T: the measurement parameters in APP4 are read. They have the ThermalParams2 values after the same prefix as the M3T, but not the marker by which the layout is recognised; the reader recognises them by the prefix and plausible values and says so in the source.
+  - DJI APP4 with the prefix "hirp" (some M4T and M3TD images) has a layout that is not documented: reported as such, nothing is guessed.
+  - DJI Zenmuse XT S keeps its raw values in a run of APP4 segments and stores no measurement parameters; the encoding says so instead of pointing to APP3.
+  - A 16-bit TIFF whose FLIR camera is named only in XMP (`xmpDM:CameraModel`, e.g. Duo Pro R) is recognised as thermal, with the scale stated as not known.
 
 ## [1.5.0] - 2026-11-25
 
