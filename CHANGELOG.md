@@ -4,6 +4,26 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 The reader has its own version numbers (SemVer); a release `vX.Y.Z` is the reader version `X.Y.Z`.
 Each entry names the versions of the parser (OSLMeta), the flight log module (OSLFlight) and the OpenSkyLab metadata specification it checks against.
 
+## [Unreleased]
+
+- Third-party sources: `THIRD_PARTY_NOTICES.md` lists what the reader takes from other projects (names, enumerations, file layouts, algorithms), under which licence, and states that no code from them is included. Linked from the README and from the sources at the bottom of the page.
+- EPSG names of coordinate reference systems are credited to the EPSG Geodetic Parameter Dataset, © IOGP, as its terms of use require; the IPTC Digital Source Type vocabulary is credited with its licence (CC BY 4.0). ArduPilot, PX4, MAVLink and dji-log-parser are added to the sources, and `CITATION.cff` lists them with ExifTool, EPSG and IPTC under `references`.
+- The page text named the parser as OSLMeta 1.0; it now says 1.1, the version released with 1.5.0.
+- Thermal conversion contract 1.0 (`docs/thermal_conversion_contract.md`), agreed with ThermoTIFF: one set of parameter names (`emissivity`, `object_distance_m`, `relative_humidity_pct`, `reflected_temperature_c`, `ambient_temperature_c`), the source of each value (`camera`, `user`, `default`), the ranges the DJI Thermal SDK accepted, SHA-256 of the source and output files, times in UTC, and shared conventions (DJI GPS time, RtkFlag, quality control rule identifiers, camera names, method text, citation, glossary).
+  - Temperature TIFFs: the contract items in GDAL_METADATA are read (converter, SDK API, source file and its SHA-256, conversion time, parameters with their source and range); the ThermoTIFF 0.1.0 text in ImageDescription is still read. A TIFF from another converter that follows the contract is recognised as "temperature TIFF (<converter>)". The parameter check uses the range the SDK reported for the camera instead of the fixed DJI table when the file gives it.
+  - `conversion_log.csv` and `processing_record.json` in the contract form are read with the source per parameter (`mixed` when images differ), the hashes and the clipped values per image; for ThermoTIFF 0.1.0 files the source is derived from `overridden` or from the sentence in the record. `processing.thermal_settings.parameter_source` is now an object of codes instead of a sentence.
+  - New card "Conversion to temperature TIFF" on the OpenSkyLab check: pairs each loaded TIFF with its R-JPEG by SHA-256, else by file name, shows whether the recorded hashes match the loaded files, compares the conversion parameters with those set in the camera (APP4) with their source, flags clipped values and lists the image metadata the TIFF lost (position, time, height, gimbal, RTK, serial number). Unpaired R-JPEGs are listed.
+  - `provenance.json`: each TIFF is linked to its R-JPEG (`activities[].derivations[]`: `matched_by` and whether each hash was verified; added to the draft schema). TIFFs loaded without their log or record still give a conversion activity.
+  - The note on DJI R-JPEGs links to ThermoTIFF for the conversion.
+  - Checked locally on the real ThermoTIFF 0.1.0 run (three M3T images): three pairs by file name, humidity 20 % vs 50 % and emissivity 0.8 vs 0.95 in the camera, one oblique image clipped at −20 °C; and with a contract log built from the same files: pairing by SHA-256, one deliberately wrong output hash reported.
+- Thermal images, from public sample images of other cameras (read by the reader and compared with ExifTool where it decodes them):
+  - DJI M4T and H30T: the measurement parameters in APP4 are read. They have the ThermalParams2 values after the same prefix as the M3T, but not the marker by which the layout is recognised; the reader recognises them by the prefix and plausible values and says so in the source.
+  - DJI APP4 with the prefix "hirp" (some M4T and M3TD images) has a layout that is not documented: reported as such, nothing is guessed.
+  - DJI Zenmuse XT S keeps its raw values in a run of APP4 segments and stores no measurement parameters; the encoding says so instead of pointing to APP3.
+  - A 16-bit TIFF whose FLIR camera is named only in XMP (`xmpDM:CameraModel`, e.g. Duo Pro R) is recognised as thermal, with the scale stated as not known.
+  - The same APP4 layout without the marker is read from a DJI M5T (XMP model `M5TS`); a later M4T sample with non-default values (80 m, emissivity 1.00, 78 %, ambient and reflected 19.3 °C) supports the layout.
+- Band statistics of a TIFF leave out the GDAL no-data value (for example −32767 around an orthomosaic) and say how many pixels were left out; before, the no-data pixels pulled the minimum and mean.
+
 ## [1.5.0] - 2026-11-25
 
 Parser OSLMeta 1.1.0, flight log module OSLFlight 0.4.0, checks against the OpenSkyLab metadata specification v0.3.
