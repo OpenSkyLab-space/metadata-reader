@@ -1,6 +1,6 @@
 # Thermal conversion contract 1.0
 
-Status: draft, agreed between the OpenSkyLab metadata reader and ThermoTIFF. Version 1.0.
+Status: accepted by the OpenSkyLab metadata reader and ThermoTIFF on 5 December 2026. Version 1.0.
 
 This contract says what a program that converts radiometric images (DJI R-JPEG) to temperature images writes, so that another program can read it without guessing. It covers the temperature TIFF, the conversion log (`conversion_log.csv`) and the processing record (`processing_record.json`). The metadata reader reads all three; ThermoTIFF writes them. Any other converter may follow it.
 
