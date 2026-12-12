@@ -614,7 +614,7 @@ const gpsMs = utc => utc + 18000; // after 2017
     ok(P.output_crs === "EPSG:32633" && /ellipsoidal/.test(P.vertical) && P.gcp.control === 3 && P.gcp.check === 1, "p4d crs, heights, gcp");
     ok(P.adjustment_quality.images === 4 && P.adjustment_quality.images_enabled === 3 && P.adjustment_quality.prior_accuracy_xy_m === 0.03 && P.adjustment_quality.mean_gsd_cm === 2.5, "p4d image counts, prior accuracy of enabled images");
     ok(!L.facts.some(f => /C:\/x/.test(String(f[1]))), "p4d image paths not reported");
-    const R = F.procRecord([L])[0]; ok(R.made.join() === "3,3,3" && R.products[0].vertical_crs && !R.products[1].vertical_crs && R.processing.output_crs === "EPSG:32633", "p4d record: products by step, heights only for surfaces");
+    const R = F.procRecord([L])[0]; ok(R.made.join() === "3,3,3" && R.products[0].vertical_crs && !R.products[1].vertical_crs && R.products[0].crs === "EPSG:32633" && !("output_crs" in R.processing), "p4d record: products by step, heights only for surfaces; CRS per product (v0.4)");
     const O = F.oslFromFlight([L], F.combine([L], []));
     ok(O.mission["processing.software"].val[0].name === "Pix4Dmapper" && O.mission["processing.software"].log === "SYN.p4d" && O.mission["mission.gcp_count"].val === 3 && O.mission["mission.checkpoint_count"].val === 1
       && O.mission["product.product_type"].val === "DSM, orthomosaic, index map (ndvi)", "p4d values for the check table"); }

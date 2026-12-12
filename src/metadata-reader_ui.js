@@ -35,7 +35,7 @@ const hex8 = n => n == null ? "" : "0x" + Math.floor(n).toString(16).padStart(n 
 function dmsTxt(v, pos, neg) { const a = Math.abs(v); let d = Math.floor(a), m = Math.floor((a - d) * 60), s = (a - d - m / 60) * 3600; if (s >= 59.995) { s = 0; m++; } if (m >= 60) { m = 0; d++; } return d + "° " + m + "′ " + fmt(s, 2) + "″ " + (v < 0 ? neg : pos); }
 const src = s => s ? '<span class="src">' + esc(Array.isArray(s) ? s.filter(Boolean).join(", ") : s) + "</span>" : "";
 const chip = (cls, icon, txt) => '<span class="chip ' + cls + '"><i aria-hidden="true">' + icon + "</i>" + esc(txt) + "</span>";
-const ST_ICON = { file: "✓", derived: "ƒ", log: "⇄", missing: "!", na: "–", notapp: "·" };
+const ST_ICON = { file: "✓", derived: "ƒ", log: "⇄", notavail: "∅", missing: "!", na: "–", notapp: "·" };
 const stChip = s => chip("s-" + s, ST_ICON[s], t("st_" + s));
 // derived values that rest on an assumption (flat ground at take-off height, nadir view, one image for a batch, a guess from tags) are shown as estimates
 // a position from the log interpolated to the exposure time (nInterp) is an estimate as well
@@ -258,7 +258,7 @@ function renderSteps() {
   const m = FS.F ? FS.F.matches.filter(x => x.log).length : 0;
   set("flt", FS.logs.length ? t("stepLogN", FS.logs.length, m, F.length) : t("stepLog0"), FS.logs.length ? (F.length && !m ? "warn" : "done") : "opt");
   const e = cur(); if (!e || busy) { set("osl", e ? t("reading") : t("stepOsl0"), "todo"); return; }
-  const lv = LVL[st.profile], rows = oslEval(e).filter(r => lv.includes(r.level) && r.st !== "notapp"), have = rows.filter(r => r.st === "file" || r.st === "derived" || r.st === "log").length;
+  const lv = LVL[st.profile], rows = oslEval(e).filter(r => lv.includes(r.level) && counted(r)), have = rows.filter(filled).length;
   set("osl", t("stepOslN", have, rows.length, t("prof_" + st.profile)), "done");
 }
 /* ---------------------------------------------------------------- flight quality report (one self-contained page to print or save as PDF) */
@@ -272,8 +272,8 @@ function reportHTML() {
   const bt = F.length >= 2 ? batchChecks(F).map(c => item(c.ok ? "ok" : "warn", t(c.key), c.det, why(c.key))) : [];
   const gm = G && G.checks ? G.checks.map(c => item(c.state, t(c.key), c.det, why(c.key))) : [];
   let osl = "";
-  if (e) { const rows = oslEval(e).filter(r => lv.includes(r.level) && r.st !== "notapp"), have = rows.filter(r => /^(file|derived|log)$/.test(r.st)).length, miss = rows.filter(r => r.st === "missing" && r.level === "C");
-    osl = "<h2>" + esc(t("repOslH")) + '</h2><p>' + esc(t("repOsl", t("prof_" + st.profile), have, rows.length, e.name)) + "</p>" + (miss.length ? '<p class="note">' + esc(t("repMissC")) + "</p><ul class=\"plain\">" + miss.map(r => "<li><code>" + esc(r.block + "." + r.field) + "</code> · " + esc(T[L].src[SRC_KEY[r.source]] || r.source) + "</li>").join("") + "</ul>" : ""); }
+  if (e) { const rows = oslEval(e).filter(r => lv.includes(r.level) && counted(r)), have = rows.filter(filled).length, miss = rows.filter(r => r.st === "missing" && r.level === "C");
+    osl = "<h2>" + esc(t("repOslH")) + '</h2><p>' + esc(t("repOsl", t("prof_" + st.profile), have, rows.length, e.name)) + "</p>" + (miss.length ? '<p class="note">' + esc(t("repMissC")) + "</p><ul class=\"plain\">" + miss.map(r => "<li><code>" + esc(r.block + "." + r.field) + "</code> · " + esc(srcTxt(r)) + "</li>").join("") + "</ul>" : ""); }
   const all = [].concat(FS.F ? FS.F.checks.map(c => c.state) : [], F.length >= 2 ? batchChecks(F).map(c => c.ok ? "ok" : "warn") : [], G && G.checks ? G.checks.map(c => c.state) : []), cnt = {}; for (const x of all) cnt[x] = (cnt[x] || 0) + 1;
   const models = [...new Set(F.map(f => [f.res.summary.make, f.res.summary.model].filter(Boolean).join(" ")).filter(Boolean))].join(", ");
   const head = '<dl><dt>' + esc(t("repImages")) + "</dt><dd>" + F.length + (models ? " · " + esc(models) : "") + "</dd><dt>" + esc(t("repLogs")) + "</dt><dd>" + (FS.logs.length ? FS.logs.map(l => esc(l.name) + " (" + esc(fltT("fltK", l.kind)) + ")").join("<br>") : esc(t("repNoLogs"))) + "</dd>" + (FS.F && FS.F.startMs != null ? "<dt>" + esc(t("repSpan")) + "</dt><dd>" + esc(fltTime(FS.F.startMs) + " – " + fltTime(FS.F.endMs)) + " UTC</dd>" : "") + "<dt>" + esc(t("repSum")) + "</dt><dd>" + ["ok", "info", "warn", "bad"].filter(k => cnt[k]).map(k => '<span style="color:' + SC[k][0] + '">' + SC[k][1] + " " + cnt[k] + "</span>").join(" · ") + "</dd></dl>";
@@ -600,7 +600,10 @@ function renderGroups() {
 }
 
 /* ---------------------------------------------------------------- tab: OpenSkyLab check */
-const SRC_KEY = { "Manual": "manual", "Repository": "repo", "Derived": "derived", "Flight log": "flightlog", "Field record": "field", "Calibration": "calib", "EXIF/XMP": "exif", "Calib. file": "calibfile", "Panel certificate": "panel", "Literature / measurement": "lit", "Specification": "spec", "Sensor log": "sensorlog", "Weather station": "weather", "Observation": "obs", "Processing log": "proclog" };
+// sources of specification v0.4 (element list, "source") → keys of the texts T[L].src
+const SRC_KEY = { manual: "manual", repository: "repo", derived: "derived", flight_log: "flightlog", field_record: "field", calibration: "calibfile", image_metadata: "exif", certificate: "cert", literature: "lit", datasheet: "spec", sensor_log: "sensorlog", weather_station: "weather", observation: "obs", processing_report: "proclog" };
+const srcHas = (r, k) => ("|" + (r.source || "") + "|").includes("|" + k + "|");
+const srcTxt = r => String(r.source || "").split("|").filter(Boolean).map(k => T[L].src[SRC_KEY[k]] || k).join("; ");
 function batchStats() {
   const F = batchFiles(), S = F.map(f => f.res.summary), B = { n: F.length };
   const ut = S.map(s => s.utcMs).filter(x => x != null).sort((a, b) => a - b); if (ut.length) { B.t0 = new Date(ut[0]).toISOString(); B.t1 = new Date(ut[ut.length - 1]).toISOString(); }
@@ -618,10 +621,13 @@ function oslRules(e, B) {
   const r = e.res, S = r.summary, R = {}, ms = S.sensorType === "multispectral", th = S.sensorType === "thermal_LWIR", geo = !!S.geo;
   const F = (k, val, srcs, note) => { R[k] = { st: "file", val, src: srcs, note }; }, D = (k, val, srcs, note) => { R[k] = { st: "derived", val, src: srcs, note }; };
   const X = (k, srcs, note) => { R[k] = { st: "missing", val: "", src: srcs, note }; };
+  // {"not_available": reason}: the value cannot exist, e.g. the manufacturer does not publish it; counts as filled
+  const NA = (k, reason, srcs, note) => { R[k] = { st: "notavail", val: { not_available: reason }, src: srcs, note }; };
   if (S.droneModel) F("sensor.platform_model", S.droneModel, "XMP:drone-dji:DroneModel"); else X("sensor.platform_model", "", "nPlatform");
-  if (S.software) F("sensor.firmware", S.software, "EXIF:IFD0:Software", "nFirmware");
+  if (S.software) F("mission.firmware", [{ component: [S.make, S.model].filter(Boolean).join(" ") || "camera", version: String(S.software) }], "EXIF:IFD0:Make, Model, Software", "nFirmware");
   if (S.make || S.model) F("sensor.sensor_model", [S.make, S.model].filter(Boolean).join(" "), "EXIF:IFD0:Make, Model");
   if (S.serial) F("sensor.sensor_serial", S.serial, S.serialSrc);
+  const sid = M.sensorIdOf(S); if (sid) D("sensor.sensor_id", sid, "EXIF:IFD0:Model, " + (S.serialSrc || "SerialNumber"), "nSensorId");
   if (S.sensorType) D("sensor.sensor_type", S.sensorType, S.thermal ? ({ "DJI R-JPEG": "JPEG APP3–APP5 (DJI)", "FLIR radiometric JPEG": "JPEG APP1 FLIR (FFF)", ThermoTIFF: "EXIF:IFD0:Software, ImageDescription (ThermoTIFF)" })[S.thermal.kind] || S.thermal.kind : S.band ? S.band.src : "File:FileType, ColorComponents", "nSensorType");
   if (S.sensorPxW) F("sensor.image_size", [S.sensorPxW, S.sensorPxH], tv(e, "ExifImageWidth") != null ? "EXIF:ExifIFD:ExifImageWidth, ExifImageHeight" : "ImageWidth, ImageHeight");
   if (S.bitDepth) F("sensor.bit_depth", S.bitDepth, "BitsPerSample");
@@ -630,7 +636,7 @@ function oslRules(e, B) {
   if (S.focal) F("sensor.nominal_focal_length", S.focal, "EXIF:ExifIFD:FocalLength");
   if (S.band) F("sensor.bands", [S.band.name], S.band.src); else if (S.sensorType === "RGB") D("sensor.bands", ["R", "G", "B"], "ColorComponents = 3", "nBandsRgb");
   const dw = dewarp(e);
-  if (dw) D("sensor.calibration_date", dw.date, "XMP:drone-dji:DewarpData", "nDewarpDate");
+  if (dw) D("sensor.geometric_calibration_date", dw.date, "XMP:drone-dji:DewarpData", "nDewarpDate");
   /* geometry */
   if (S.calibratedFocalPx) F("geometry.calibrated_focal_length", S.calibratedFocalPx, "XMP:drone-dji:CalibratedFocalLength", "nCfPx");
   else if (tv(e, "PerspectiveFocalLength", /^XMP:Camera$/) != null) F("geometry.calibrated_focal_length", num(tv(e, "PerspectiveFocalLength", /^XMP:Camera$/)), "XMP:Camera:PerspectiveFocalLength", "nCfMm");
@@ -640,8 +646,9 @@ function oslRules(e, B) {
   const pd = tv(e, "PerspectiveDistortion", /^XMP:Camera$/), pda = pd != null ? String(pd).split(/[ ,]+/).map(Number) : null;
   if (dw) { D("geometry.radial_distortion", [dw.k1, dw.k2, dw.k3], "XMP:drone-dji:DewarpData", "nDewarp"); D("geometry.tangential_distortion", [dw.p1, dw.p2], "XMP:drone-dji:DewarpData", "nDewarp"); D("geometry.distortion_model", "Brown–Conrady", "XMP:drone-dji:DewarpData", "nBc"); }
   else if (pda && pda.length >= 5) { F("geometry.radial_distortion", pda.slice(0, 3), "XMP:Camera:PerspectiveDistortion"); F("geometry.tangential_distortion", pda.slice(3, 5), "XMP:Camera:PerspectiveDistortion"); D("geometry.distortion_model", "Brown–Conrady", "XMP:Camera:ModelType", "nBc"); }
-  if (S.vignetting) F("geometry.vignetting_coefficients", String(S.vignetting).split(/[ ,]+/).filter(Boolean).map(Number), V2(e, "VignettingData", "VignettingPolynomial"));
-  if (S.blackLevel != null) F("geometry.black_level", Array.isArray(S.blackLevel) ? S.blackLevel : num(S.blackLevel), V2(e, "BlackLevel", "BlackLevel"));
+  // v0.4: vignetting and black level belong to the radiometric calibration of a multispectral camera
+  if (ms && S.vignetting) F("multispectral.vignetting_coefficients", String(S.vignetting).split(/[ ,]+/).filter(Boolean).map(Number), V2(e, "VignettingData", "VignettingPolynomial"));
+  if (ms && S.blackLevel != null && !Array.isArray(S.blackLevel)) F("multispectral.black_level", num(S.blackLevel), V2(e, "BlackLevel", "BlackLevel"));
   /* multispectral */
   if (ms) {
     const b = S.band;
@@ -650,22 +657,20 @@ function oslRules(e, B) {
     if (b.fwhm) F("multispectral.band_fwhm", [b.fwhm], "XMP:Camera:WavelengthFWHM"); else if (b.halfWidth) D("multispectral.band_fwhm", [2 * b.halfWidth], "XMP:drone-dji:BandFreq", "nFwhmDji");
     const drv = tv(e, "DarkRowValue", /^XMP:MicaSense$/); if (drv != null) F("multispectral.dark_current", [].concat(drv).map(Number), "XMP:MicaSense:DarkRowValue", "nDark");
     if (S.radiometricCal) F("multispectral.radiometric_gain", [].concat(S.radiometricCal).map(Number), "XMP:MicaSense:RadiometricCalibration", "nRadCal");
-    if (S.sensorGain) (S.sensorGain.derived ? D : F)("multispectral.sensor_gain", S.sensorGain.value, S.sensorGain.src, S.sensorGain.derived ? "nGainMs" : "");
-    if (S.sensorGainAdj != null) F("multispectral.sensor_gain_adjustment", S.sensorGainAdj, "XMP:drone-dji:SensorGainAdjustment");
-    if (S.irradiance) (S.irradiance.unit && S.irradiance.raw !== S.irradiance.value ? D : F)("multispectral.dls_irradiance", +S.irradiance.value.toFixed(4), S.irradiance.src, S.irradiance.unit ? (S.irradiance.raw !== S.irradiance.value ? "nIrrConv" : "") : "nIrrUnit");
-    if (S.dlsAttitude) (/rad/.test(S.dlsAttitude.src) ? D : F)("multispectral.dls_attitude", [S.dlsAttitude.roll, S.dlsAttitude.pitch, S.dlsAttitude.yaw].map(x => +x.toFixed(2)), S.dlsAttitude.src);
-    const em = tv(e, "ExposureMode", /^EXIF:/); if (em != null && isFinite(+em)) F("multispectral.exposure_mode", +em === 1 ? "fixed" : "auto", "EXIF:ExifIFD:ExposureMode", "nExpMode");
+    // v0.4: sensor gain, its adjustment, DLS irradiance and DLS attitude are values of each image (image_log.csv)
+    const em = tv(e, "ExposureMode", /^EXIF:/); if (em != null && isFinite(+em)) F("mission_multispectral.exposure_mode", +em === 1 ? "fixed" : "auto", "EXIF:ExifIFD:ExposureMode", "nExpMode");
   }
   if (th) {
     const T0 = S.thermal || {}, P0 = T0.params, TT = T0.thermotiff;
-    if (S.sensorTemp != null) F("thermal.fpa_temperature", S.sensorTemp, "XMP:Camera:SensorTemperature", "nFpaXmp"); else X("thermal.fpa_temperature", "", /^radiometric TIFF|raw counts/.test(T0.kind || "") ? "nFpaCamTiff" : /^DJI|^ThermoTIFF|^(temperature|thermal) TIFF/.test(T0.kind || "") ? "nFpaDji" : "nSdk");
+    // v0.4: the FPA temperature of each image is image_log.fpa_temp_c; the measurement parameters set at capture belong to the mission (missions[].thermal)
     if (P0) {
       const p = {}; for (const [k, v] of Object.entries(P0)) if (k !== "src" && v != null) p[k] = v;
-      F("thermal.capture_measurement_params", p, P0.src, "nCamSet");
-      if (P0.emissivity != null) D("reference.emissivity_setting", P0.emissivity, P0.src, "nEmisCam");
-    } else X("thermal.capture_measurement_params", "", TT ? "nTtCap" : /^radiometric TIFF|raw counts/.test(T0.kind || "") ? "nCamTiffCap" : /^(temperature|thermal) TIFF/.test(T0.kind || "") ? "nConvCap" : "nApp4");
-    if (T0.encoding) D("thermal.image_encoding", T0.encoding, T0.encodingSrc, TT ? "nEncTt" : "nEnc");
-    if (T0.planck) { const q = T0.planck; F("thermal.planck_constants", { R1: q.R1, B: q.B, F: q.F, O: q.O, R2: q.R2 }, q.src + ": PlanckR1, B, F, O, R2", "nPlanck"); }
+      F("mission_thermal.capture_measurement_params", p, P0.src, "nCamSet");
+    } else X("mission_thermal.capture_measurement_params", "", TT ? "nTtCap" : /^radiometric TIFF|raw counts/.test(T0.kind || "") ? "nCamTiffCap" : /^(temperature|thermal) TIFF/.test(T0.kind || "") ? "nConvCap" : "nApp4");
+    if (T0.code) { D("thermal.image_encoding", T0.code, T0.encodingSrc || T0.kind, TT ? "nEncTt" : "nEnc"); D("thermal.radiometric", true, T0.encodingSrc || T0.kind, "nRadiometric"); }
+    else if (T0.kind) X("thermal.image_encoding", "", "nEncUnknown");
+    if (T0.planck) { const q = T0.planck; F("thermal.planck_constants", { model: "FLIR", R1: q.R1, B: q.B, F: q.F, O: q.O, R2: q.R2 }, q.src + ": PlanckR1, B, F, O, R2", "nPlanck"); }
+    else if (T0.kind === "DJI R-JPEG" || TT) NA("thermal.planck_constants", "not_published_by_manufacturer", "DJI", "nPlanckDji");
     if (S.band && S.band.wl > 3000 && S.band.fwhm) D("thermal.spectral_range", [+((S.band.wl - S.band.fwhm / 2) / 1000).toFixed(2), +((S.band.wl + S.band.fwhm / 2) / 1000).toFixed(2)], "XMP:Camera:CentralWavelength, WavelengthFWHM", "nSpecRange");
     if (TT) {
       const p = {}; for (const [k, v] of Object.entries(TT.params)) if (v != null) p[k] = v;
@@ -685,27 +690,29 @@ function oslRules(e, B) {
   if (B.gsd != null) D("mission.gsd_nominal", +(B.gsd * 100).toFixed(2), "Derived:GSD", "nGsd");
   if (B.gp != null) D("mission.gimbal_pitch_nominal", B.gp, "XMP:drone-dji:GimbalPitchDegree", multi || "nOneImage");
   if (B.n) D("mission.n_images", B.n, t("srcLoaded"), "nNImages");
+  if (sid) D("mission.sensor_ids", [sid], "sensor_id", B.n > 1 ? "nSensorIds" : "nOneImage");
+  if (S.lat != null) D("mission.horizontal_crs", "EPSG:4326", S.posSrc || "EXIF:GPS", "nHcrs");
   if (B.gnss) D("mission.gnss_mode", B.gnss, "XMP:drone-dji:RtkFlag", "nGnssMode");
   if (B.oblique != null) D("mission.oblique_images", B.oblique ? [true, +B.tiltMax.toFixed(1)] : false, "XMP:drone-dji:GimbalPitchDegree", multi ? "nOblique" : "nOneImage");
   /* environment */
-  if (S.sun) { D("environment.solar_zenith", +(90 - S.sun.elevation).toFixed(2), "Derived:SunElevation (NOAA)", "nSun"); D("environment.solar_azimuth", +S.sun.azimuth.toFixed(2), "Derived:SunAzimuth (NOAA)", "nSun"); }
-  if (S.lrf && S.lrf.measured) F("environment.sensor_target_distance", +S.lrf.distance.toFixed(3), "XMP:drone-dji:LRFTargetDistance", "nLrf");
-  else if (S.altRel != null && S.gimbal && S.gimbal.pitch != null && S.gimbal.pitch < -80) D("environment.sensor_target_distance", S.altRel, "XMP:drone-dji:RelativeAltitude", S.lrf ? "nDistNoLrf" : "nDist");
-  const amb = [["AmbientTemperature", "environment.air_temperature"], ["Humidity", "environment.relative_humidity"], ["Pressure", "environment.air_pressure"]];
+  if (S.sun) { D("environment.solar_zenith_deg", +(90 - S.sun.elevation).toFixed(2), "Derived:SunElevation (NOAA)", "nSun"); D("environment.solar_azimuth_deg", +S.sun.azimuth.toFixed(2), "Derived:SunAzimuth (NOAA)", "nSun"); }
+  if (S.utc && S.sun) D("environment.time_utc", S.utc.replace(/\.\d+Z$/, "Z"), S.utcSrc, B.n > 1 ? "nEnvTime" : "");
+  const amb = [["AmbientTemperature", "environment.air_temperature_c"], ["Humidity", "environment.relative_humidity_pct"], ["Pressure", "environment.air_pressure_hpa"]];
   for (const [tg, k] of amb) { const v = tv(e, tg, /^EXIF:/); if (v != null) F(k, num(v), "EXIF:ExifIFD:" + tg, "nAmb"); }
-  const W = wxFor(); if (W) { for (const [k, v] of Object.entries(W.vals)) if (v != null && !R["environment." + k]) D("environment." + k, v, k === "cloud_cover" ? W.src + ", in %" : W.src, "nWx"); if (!R["environment.weather_source"]) D("environment.weather_source", W.srcLong, W.src, "nWx"); }
+  const W = wxFor(); if (W) { for (const [k, v] of Object.entries(W.vals)) if (v != null && !R["environment." + k]) D("environment." + k, v, W.src, "nWx"); if (!R["mission_environment.weather_source"]) D("mission_environment.weather_source", W.srcLong, W.src, "nWx"); D("mission_environment.sampling_interval", 3600, W.src, "nWx"); }
   /* dataset */
+  D("dataset.provenance", "provenance.json", t("srcReader"), "nProvFile");
   if (B.bbox) D("dataset.spatial_extent", B.bbox.map(x => +x.toFixed(6)), B.n > 1 ? t("srcBatch", B.n) : S.posSrc, "nBbox");
   if (B.t0) D("dataset.temporal_extent", B.t0 + "/" + B.t1, B.n > 1 ? t("srcBatch", B.n) : S.utcSrc, "nInterval");
   /* products (GeoTIFF) */
   if (geo) {
     const g = S.geo;
-    if (g.epsg) { F("product.crs", "EPSG:" + g.epsg, g.epsg === tv(e, "ProjectedCSType", /^GeoTIFF$/) ? "GeoTIFF:ProjectedCSType" : "GeoTIFF:GeographicType"); F("processing.output_crs", "EPSG:" + g.epsg, "GeoTIFF"); }
+    if (g.epsg) F("product.crs", "EPSG:" + g.epsg, g.epsg === tv(e, "ProjectedCSType", /^GeoTIFF$/) ? "GeoTIFF:ProjectedCSType" : "GeoTIFF:GeographicType");
     if (g.pixelSize && g.model === 1) D("product.gsd", +(g.pixelSize[0] * 100).toFixed(3), "EXIF:IFD0:PixelScale", "nProdGsd");
     if (g.extent) D("product.extent", g.extent.map(x => +x.toFixed(3)), "Derived:Extent");
     if (g.nodata != null) F("product.nodata", num(g.nodata), "EXIF:IFD0:GDALNoData");
     D("product.format", "GeoTIFF", "File:FileType, GeoTIFF keys");
-    if (e.sha) D("product.checksum", "sha256:" + e.sha, t("srcSha"), "nSha");
+    if (e.sha) D("product.checksum", e.sha, t("srcSha"), "nSha");
     if (S.software) F("processing.software", [{ name: S.software, version: "" }], "EXIF:IFD0:Software", "nSoftware");
   }
   return R;
@@ -715,24 +722,26 @@ function oslEval(e) {
   const r = e.res, S = r.summary, B = batchStats(), R = oslRules(e, B), ms = S.sensorType === "multispectral", th = S.sensorType === "thermal_LWIR", geo = !!S.geo;
   const log = {}; for (const x of M.imageLog(r)) log[x.column] = x;
   return mergeFlight(e, OSL_STD.rows.map(row => {
-    const [block, field, level, iso, stac, source, unit, , , module] = row, key = block + "." + field;
+    const [block, field, level, iso, stac, source, unit, type, datacite, module, cond] = row, key = block + "." + field, rr = { source };
     let o = R[key];
     if (block === "image_log") {
       const x = log[field] || { value: "", status: "missing", source: "", note: "" };
       o = { st: x.status, val: x.value, src: x.source, note: x.note ? "il_" + x.note : "" };
       if (x.status === "missing" && x.note === "na") o.st = "notapp";
-      if (x.status === "missing" && x.note === "manual") o.st = "missing";
+      if (x.status === "missing" && /^cond-/.test(x.note)) o = { st: "notapp", note: "nCond", cond };
     }
     if (!o) {
-      if ((block === "multispectral" || module === "multispectral") && !ms) o = { st: "notapp", note: "nNotMs" };
-      else if ((block === "thermal" || module === "thermal") && !th) o = { st: "notapp", note: "nNotTh" };
+      if ((/multispectral$/.test(block) || module === "multispectral") && !ms) o = { st: "notapp", note: "nNotMs" };
+      else if ((/thermal$/.test(block) || module === "thermal") && !th) o = { st: "notapp", note: "nNotTh" };
       else if (module === "environment" && !ms && !th) o = { st: "notapp", note: "nNotEnv" };
+      // conditional elements (v0.4): required only when their condition holds, which the files cannot show
+      else if (/^(required when|when|only when)\b/.test(cond || "")) o = { st: "notapp", note: "nCond", cond };
       else if (block === "product" && !geo) o = { st: "na", note: "nProduct" };
-      else if ((source === "Manual" || source === "Repository") && /^(dataset|product|processing|reference)$/.test(block)) o = { st: "na", note: "nDataset" };
+      else if ((srcHas(rr, "manual") || srcHas(rr, "repository")) && /^(dataset|product|processing|reference)$/.test(block)) o = { st: "na", note: "nDataset" };
       else if (/^(reference|processing)$/.test(block)) o = { st: "na", note: block === "reference" ? "nRef" : "nProc" };
       else o = { st: "missing", note: "" };
     }
-    return { block, field, level, iso, stac, source, unit, st: o.st, val: o.val, src: o.src, note: o.note };
+    return { block, field, level, iso, stac, source, unit, type, datacite, module, cond: o.cond || cond || "", st: o.st, val: o.val, src: o.src, note: o.note };
   }));
 }
 // values from the flight logs and from the survey geometry; the image's own value is kept for comparison
@@ -761,30 +770,34 @@ function mergeFlight(e, rows) {
   return rows;
 }
 // fields a flight log could still fill (used to invite a log when none is loaded)
-const LOG_COLS = /^(timestamp_utc|lat_deg|lon_deg|alt_ellipsoid_m|rtk_flag|sigma_[xyz]_m)$/;
-const logCould = r => r.st === "missing" && (r.source === "Flight log" || (r.block === "image_log" && LOG_COLS.test(r.field)));
+const LOG_COLS = /^(timestamp_utc|timestamp_source|lat_deg|lon_deg|alt_ellipsoid_m|rtk_flag|sigma_[xyz]_m)$/;
+const logCould = r => r.st === "missing" && (srcHas(r, "flight_log") || (r.block === "image_log" && LOG_COLS.test(r.field)));
 const trimZ = s => s.replace(/([.,]\d*?)0+$/, "$1").replace(/[.,]$/, "");
 function valTxt(v) { if (v == null || v === "") return ""; if (Array.isArray(v)) return v.map(x => typeof x === "number" ? trimZ(fmtA(x, 7)) : x && typeof x === "object" ? (x.name ? [x.order, x.name, x.version].filter(y => y != null && y !== "").join(" ") : JSON.stringify(x)) : String(x)).join("; "); if (typeof v === "object") return Object.entries(v).map(([k, x]) => k + ": " + (x && typeof x === "object" ? (Array.isArray(x) ? x.map(y => y && typeof y === "object" ? JSON.stringify(y) : y).join(", ") : "(" + Object.entries(x).map(([a, b]) => a + " " + (b && typeof b === "object" ? JSON.stringify(b) : b)).join(", ") + ")") : x)).join("; "); if (typeof v === "number") return trimZ(fmtA(v, 7)); return dec(String(v)); }
-const LVL = { C: ["C"], Q: ["C", "Q"], F: ["C", "Q", "F", "O"] };
+// levels of specification v0.4: core, quantitative, reproducible; optional elements (O) are shown with R but never counted as required
+const LVL = { C: ["C"], Q: ["C", "Q"], R: ["C", "Q", "R", "O"] };
+const PROFILE = { C: "core", Q: "quantitative", R: "reproducible" };
+const counted = r => r.level !== "O" && r.st !== "notapp";
+const filled = r => r.st === "file" || r.st === "derived" || r.st === "log" || r.st === "notavail";
 function renderOSL() {
   const P = $("#p-osl"), e = cur(); if (!e) { P.innerHTML = '<div class="empty">' + esc(t("noFile")) + "</div>"; return; }
   const rows = oslEval(e), lv = LVL[st.profile], vis = rows.filter(r => lv.includes(r.level));
-  const cnt = { file: 0, derived: 0, log: 0, missing: 0, na: 0, notapp: 0 }; for (const r of vis) cnt[r.st]++;
-  const tot = vis.length - cnt.notapp;
-  const bar = ["file", "derived", "log", "missing", "na"].map(k => cnt[k] ? '<span style="flex:' + cnt[k] + ' 1 0;background:var(--' + ({ file: "ok", derived: "info", log: "accent", missing: "warn", na: "na" })[k] + ')" title="' + esc(t("st_" + k) + ": " + cnt[k]) + '"></span>' : "").join("");
-  const filt = r => st.oslF === "all" ? true : st.oslF === "have" ? (r.st === "file" || r.st === "derived" || r.st === "log") : r.st === "missing";
-  const where = r => r.st === "missing" ? (r.note && r.block === "image_log" ? "" : (T[L].src[SRC_KEY[r.source]] || r.source)) : r.st === "na" ? t(r.note || "nDataset") : "";
-  const noteTxt = n => n ? (T[L].on[n] || T.cs.on[n] || "") : "";
+  const cnt = { file: 0, derived: 0, log: 0, notavail: 0, missing: 0, na: 0, notapp: 0 }; for (const r of vis) if (counted(r) || r.st === "notapp") cnt[r.st]++;
+  const nOpt = vis.filter(r => r.level === "O").length, tot = vis.filter(counted).length;
+  const bar = ["file", "derived", "log", "notavail", "missing", "na"].map(k => cnt[k] ? '<span style="flex:' + cnt[k] + ' 1 0;background:var(--' + ({ file: "ok", derived: "info", log: "accent", notavail: "muted", missing: "warn", na: "na" })[k] + ')" title="' + esc(t("st_" + k) + ": " + cnt[k]) + '"></span>' : "").join("");
+  const filt = r => st.oslF === "all" ? true : st.oslF === "have" ? filled(r) : r.st === "missing";
+  const where = r => r.st === "missing" ? (r.note && r.block === "image_log" ? "" : srcTxt(r)) : r.st === "na" ? t(r.note || "nDataset") : "";
+  const noteTxt = (n, r) => n === "nCond" ? t("nCondTxt", r.cond) : n ? (T[L].on[n] || T.cs.on[n] || "") : "";
   const isoTxt = (r, il) => il ? String(r.iso || "").replace(/^EXIF\/XMP:\s*/, "") : r.iso;
-  const row = (r, il) => '<tr><td class="nm"><code>' + esc(r.field) + '</code> <span class="lv" title="' + esc(t("lv_" + r.level)) + '">' + r.level + '</span></td><td class="stc">' + stChipR(r) + '</td><td class="v">' + esc(valTxt(r.val)) + (r.src ? '<span class="from">← ' + esc(r.src) + "</span>" : "") + (r.img != null ? '<span class="from">' + esc(t("alsoImg")) + ": " + esc(valTxt(r.img)) + (r.imgSrc ? " ← " + esc(r.imgSrc) : "") + " " + cmpChip(r.cmp, r) + "</span>" : "") + (r.logNote ? '<span class="fn">' + esc(t("logHNote", r.logNote)) + "</span>" : "") + (where(r) ? '<span class="fn">' + esc(where(r)) + "</span>" : "") + (noteTxt(r.note) ? '<span class="fn">' + esc(noteTxt(r.note)) + "</span>" : "") + "</td>" +
+  const row = (r, il) => '<tr><td class="nm"><code>' + esc(r.field) + '</code> <span class="lv" title="' + esc(t("lv_" + r.level)) + '">' + r.level + '</span></td><td class="stc">' + stChipR(r) + '</td><td class="v">' + esc(valTxt(r.val)) + (r.src ? '<span class="from">← ' + esc(r.src) + "</span>" : "") + (r.img != null ? '<span class="from">' + esc(t("alsoImg")) + ": " + esc(valTxt(r.img)) + (r.imgSrc ? " ← " + esc(r.imgSrc) : "") + " " + cmpChip(r.cmp, r) + "</span>" : "") + (r.logNote ? '<span class="fn">' + esc(t("logHNote", r.logNote)) + "</span>" : "") + (where(r) ? '<span class="fn">' + esc(where(r)) + "</span>" : "") + (noteTxt(r.note, r) ? '<span class="fn">' + esc(noteTxt(r.note, r)) + "</span>" : "") + "</td>" +
     (il ? "" : '<td class="small mx" data-l="' + esc(t("thUnit")) + '">' + esc(r.unit || "—") + "</td>") + '<td class="small mx std"><span><b>STAC</b> ' + esc(r.stac || "—") + "</span><span><b>" + (il ? "EXIF/XMP" : "ISO 19115") + "</b> " + esc(isoTxt(r, il) || "—").replace(/\./g, ".<wbr>") + "</span></td></tr>";
   const head = il => '<colgroup><col class="c-f"><col class="c-s"><col class="c-v">' + (il ? "" : '<col class="c-u">') + '<col class="c-std"></colgroup><thead><tr><th>' + esc(il ? t("thColumn") : t("thField")) + " · " + esc(t("thLevel")) + "</th><th>" + esc(t("thStatus")) + "</th><th>" + esc(t("thValSrc")) + "</th>" + (il ? "" : "<th>" + esc(t("thUnit")) + "</th>") + "<th>STAC · " + (il ? "EXIF/XMP" : "ISO 19115") + "</th></tr></thead>";
   const il = vis.filter(r => r.block === "image_log" && filt(r));
-  const blocks = ["dataset", "mission", "sensor", "geometry", "multispectral", "thermal", "environment", "reference", "processing", "product"];
-  const bhtml = blocks.map(b => { const rs = vis.filter(r => r.block === b && filt(r)); if (!rs.length) return ""; const c2 = {}; for (const r of vis.filter(r => r.block === b)) c2[r.st] = (c2[r.st] || 0) + 1; return '<details class="grp blk"' + (st.open["osl:" + b] != null ? (st.open["osl:" + b] ? " open" : "") : (/^(sensor|geometry|mission|multispectral|thermal|environment)$/.test(b) ? " open" : "")) + ' data-o="osl:' + b + '"><summary>' + esc(b) + " <small>" + esc(T[L].blk[b] || "") + '</small><span class="minis">' + ["file", "derived", "log", "missing", "na", "notapp"].filter(k => c2[k]).map(k => '<span class="chip mini s-' + k + '" title="' + esc(t("st_" + k)) + '"><i aria-hidden="true">' + ST_ICON[k] + '</i><span class="sr">' + esc(t("st_" + k)) + ": </span>" + c2[k] + "</span>").join("") + '</span></summary><div class="tw"><table class="ot">' + head(false) + "<tbody>" + rs.map(r => row(r, false)).join("") + "</tbody></table></div></details>"; }).join("");
+  const blocks = ["dataset", "mission", "mission_environment", "mission_multispectral", "mission_thermal", "sensor", "geometry", "multispectral", "thermal", "environment", "reference", "processing", "product"];
+  const bhtml = blocks.map(b => { const rs = vis.filter(r => r.block === b && filt(r)); if (!rs.length) return ""; const c2 = {}; for (const r of vis.filter(r => r.block === b)) c2[r.st] = (c2[r.st] || 0) + 1; return '<details class="grp blk"' + (st.open["osl:" + b] != null ? (st.open["osl:" + b] ? " open" : "") : (/^(sensor|geometry|mission|mission_\w+|multispectral|thermal|environment)$/.test(b) ? " open" : "")) + ' data-o="osl:' + b + '"><summary>' + esc(b) + " <small>" + esc(T[L].blk[b] || "") + '</small><span class="minis">' + ["file", "derived", "log", "notavail", "missing", "na", "notapp"].filter(k => c2[k]).map(k => '<span class="chip mini s-' + k + '" title="' + esc(t("st_" + k)) + '"><i aria-hidden="true">' + ST_ICON[k] + '</i><span class="sr">' + esc(t("st_" + k)) + ": </span>" + c2[k] + "</span>").join("") + '</span></summary><div class="tw"><table class="ot">' + head(false) + "<tbody>" + rs.map(r => row(r, false)).join("") + "</tbody></table></div></details>"; }).join("");
   const pname = t("prof_" + st.profile);
-  P.innerHTML = '<div class="toolbar"><div class="tg"><span class="tl" aria-hidden="true">' + esc(t("profL")) + '</span><div class="seg" role="group" aria-label="' + esc(t("profAria")) + '">' + ["C", "Q", "F"].map(k => '<button data-prof="' + k + '" aria-pressed="' + (st.profile === k) + '">' + esc(t("prof_" + k)) + "</button>").join("") + '</div></div><div class="tg"><span class="tl" aria-hidden="true">' + esc(t("showL")) + '</span><div class="seg" role="group" aria-label="' + esc(t("filtAria")) + '">' + ["all", "have", "miss"].map(k => '<button data-of="' + k + '" aria-pressed="' + (st.oslF === k) + '">' + esc(t("of_" + k)) + "</button>").join("") + "</div></div></div>" +
-    '<p class="sumtxt">' + t("sumTxt", pname, cnt.file + cnt.derived + cnt.log, tot, cnt.file, cnt.derived, cnt.missing, cnt.na, cnt.log) + '</p><div class="sumbar" role="img" aria-label="' + esc(t("sumAria")) + '">' + bar + '</div><div class="legend">' + ["file", "derived", "log", "missing", "na", "notapp"].filter(k => k !== "log" || cnt.log).map(k => stChip(k) + " " + cnt[k]).join(" ") + "</div>" + logCallout(rows) + ttBox() +
+  P.innerHTML = '<div class="toolbar"><div class="tg"><span class="tl" aria-hidden="true">' + esc(t("profL")) + '</span><div class="seg" role="group" aria-label="' + esc(t("profAria")) + '">' + ["C", "Q", "R"].map(k => '<button data-prof="' + k + '" aria-pressed="' + (st.profile === k) + '">' + esc(t("prof_" + k)) + "</button>").join("") + '</div></div><div class="tg"><span class="tl" aria-hidden="true">' + esc(t("showL")) + '</span><div class="seg" role="group" aria-label="' + esc(t("filtAria")) + '">' + ["all", "have", "miss"].map(k => '<button data-of="' + k + '" aria-pressed="' + (st.oslF === k) + '">' + esc(t("of_" + k)) + "</button>").join("") + "</div></div></div>" +
+    '<p class="sumtxt">' + t("sumTxt", pname, cnt.file + cnt.derived + cnt.log + cnt.notavail, tot, cnt.file, cnt.derived, cnt.missing, cnt.na, cnt.log) + (cnt.notavail ? " " + t("sumNotAvail", cnt.notavail) : "") + (nOpt ? " " + t("sumOpt", nOpt) : "") + '</p><div class="sumbar" role="img" aria-label="' + esc(t("sumAria")) + '">' + bar + '</div><div class="legend">' + ["file", "derived", "log", "notavail", "missing", "na", "notapp"].filter(k => (k !== "log" || cnt.log) && (k !== "notavail" || cnt.notavail)).map(k => stChip(k) + " " + cnt[k]).join(" ") + "</div>" + logCallout(rows) + ttBox() +
     '<p class="note small">' + t("oslIntro", B_n()) + "</p>" + wxBox() +
     '<h3 class="sub">' + esc(t("ilH")) + '</h3><p class="note small">' + t("ilNote") + '</p><div class="tw"><table class="ot il">' + head(true) + "<tbody>" + il.map(r => row(r, true)).join("") + '</tbody></table></div><div class="toolbar"><button class="btn small" id="x-il1">' + esc(t("expIl1")) + "</button></div>" +
     '<h3 class="sub">' + esc(t("mjH")) + '</h3><p class="note small">' + esc(t("mjNote")) + "</p>" + bhtml + exportBox();
@@ -860,7 +873,7 @@ const B_n = () => batchFiles().length;
    The request carries the flight's mean position rounded to 0.01° (about 1 km) and its dates; no file, name or other value leaves the browser.
    Values are hourly model or reanalysis values for a grid cell, so they are marked as estimates; a field record takes precedence. */
 const WX_HOURLY = ["temperature_2m", "relative_humidity_2m", "surface_pressure", "cloud_cover", "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m", "precipitation"];
-const ENV_CSV_HEAD = "time_utc,air_temperature_c,relative_humidity_pct,air_pressure_hpa,wind_speed_ms,wind_direction_deg,cloud_cover_okta_or_pct,sky_condition,solar_zenith_deg,solar_azimuth_deg,incoming_irradiance_ground_wm2,surface_condition";
+const ENV_CSV_HEAD = "time_utc,air_temperature_c,relative_humidity_pct,air_pressure_hpa,wind_speed_mps,wind_direction_deg,cloud_cover_pct,sky_condition,solar_zenith_deg,solar_azimuth_deg,incoming_irradiance_ground_w_m2,surface_condition";
 function wxParams() {
   const A = batchFiles().map(f => f.res.summary).filter(S => S.lat != null && S.lon != null); if (!A.length) return null;
   const lat = A.reduce((a, S) => a + S.lat, 0) / A.length, lon = A.reduce((a, S) => a + S.lon, 0) / A.length;
@@ -888,7 +901,7 @@ function wxSummary(j, p) {
   const dir = u || w ? (Math.atan2(u, w) * 180 / Math.PI + 360) % 360 : mean("wind_direction_10m"), rd = (v, d) => v == null ? null : +v.toFixed(d);
   const hh = x => new Date(x).toISOString().slice(11, 16), h0 = hh(sel[0].ms), h1 = hh(sel[sel.length - 1].ms);
   return { rows: sel, h0, h1, day: new Date(sel[0].ms).toISOString().slice(0, 10), gLat: j.latitude, gLon: j.longitude, gust: rd(mx("wind_gusts_10m"), 1), precip: rd(sum("precipitation"), 1),
-    vals: { air_temperature: rd(mean("temperature_2m"), 1), relative_humidity: rd(mean("relative_humidity_2m"), 0), air_pressure: rd(mean("surface_pressure"), 1), wind_speed: rd(mean("wind_speed_10m"), 1), wind_direction: rd(dir, 0), cloud_cover: rd(mean("cloud_cover"), 0) } };
+    vals: { air_temperature_c: rd(mean("temperature_2m"), 1), relative_humidity_pct: rd(mean("relative_humidity_2m"), 0), air_pressure_hpa: rd(mean("surface_pressure"), 1), wind_speed_mps: rd(mean("wind_speed_10m"), 1), wind_direction_deg: rd(dir, 0), cloud_cover_pct: rd(mean("cloud_cover"), 0) } };
 }
 async function wxFetch() {
   const p = wxParams(); if (!p || p.err) return;
@@ -1039,27 +1052,42 @@ function odmGeo(F) {
 }
 // metadata.json and, beside it, where each value came from (provenance.json); one pass so the two always agree
 const READER = { name: "OpenSkyLab metadata reader", version: "1.5.0", url: "https://openskylab.space/reader" };
+// products[].format of specification v0.4 (closed list with "other"); a project exporting several formats of one product gives the first
+const FORMATS_V04 = ["COG", "GeoTIFF", "TIFF", "JPEG", "LAS", "LAZ", "COPC", "PLY", "OBJ", "GeoPackage", "GeoJSON", "CSV"];
+const formatV04 = f => { const a = String(f || "").split(/\s*,\s*/).filter(Boolean); if (!a.length) return "other"; const c = FORMATS_V04.find(x => x.toLowerCase() === a[0].toLowerCase()); return c || "other"; };
+// where each block of specification v0.4 sits in metadata.json (image_log and environment are the CSV files)
+const SUB = { geometry: "geometry", multispectral: "multispectral", thermal: "thermal" }, MSUB = { mission_environment: "environment", mission_multispectral: "multispectral", mission_thermal: "thermal" };
 function metaBuild(F) {
-  // slots to fill in: "" for free text, [] for lists; numbers, enumerations and objects are left out until known, so that the draft never carries a value of the wrong type
-  const empty = blk => { const o = {}; for (const r of OSL_STD.rows) if (r[0] === blk) { if (/^array/.test(r[7])) o[r[1]] = []; else if (r[7] === "string" && !/ \| /.test(r[6])) o[r[1]] = ""; } return o; };
-  const ds = empty("dataset"), mi = empty("mission"), out = { schema_version: OSL_STD.version, provenance: "provenance.json", dataset: ds, missions: [mi], sensors: [], references: [], processing: [], products: [empty("product")] };
-  const groups = new Map(); for (const f of F) { const S = f.res.summary, k = [S.make, S.model, S.serial, S.band ? S.band.name : ""].join("|"); if (!groups.has(k)) groups.set(k, f); }
+  // slots to fill in: "" for free text, [] for lists, null for values filled at publication; numbers, enumerations, objects and conditional elements are left out until known,
+  // so that the draft never carries a value of the wrong type
+  const empty = blk => { const o = {}; for (const r of OSL_STD.rows) if (r[0] === blk && r[1].indexOf(".") < 0 && !/^(required when|when|only when)\b/.test(r[10] || "")) {
+    if (/^array/.test(r[7])) o[r[1]] = []; else if (r[7] === "string|null") o[r[1]] = null; else if (r[7] === "string" && !/ \| /.test(r[6])) o[r[1]] = ""; } return o; };
+  const ds = empty("dataset"), mi = empty("mission"), out = { schema_version: OSL_STD.version, dataset: ds, missions: [mi], sensors: [], references: [], processing: [], products: [empty("product")] };
+  const groups = new Map(); for (const f of F) { const S = f.res.summary, k = [S.make, S.model, S.serial, S.band ? S.band.name : "", S.imageSource || ""].join("|"); if (!groups.has(k)) groups.set(k, f); }
   const fields = [];
-  const fill = (o, rows, blk, path, f) => { for (const r of rows) if (r.block === blk && (r.st === "file" || r.st === "derived" || r.st === "log") && r.val !== "" && r.val != null) { o[r.field] = schemaVal(r.field, r.val); fields.push({ path: path + "." + r.field, r, f }); } };
+  const fill = (o, rows, blk, path, f) => { for (const r of rows) if (r.block === blk && filled(r) && r.val !== "" && r.val != null) { o[r.field] = schemaVal(r.field, r.val); fields.push({ path: path + "." + r.field, r, f }); } };
   const L0 = L; L = "en"; // provenance is written in English whatever the page language
+  const sids = [], fw = [];
   try {
     let first = true, i = 0;
     for (const f of groups.values()) {
-      const rows = oslEval(f), p = "sensors[" + i + "]";
-      if (first) { fill(ds, rows, "dataset", "dataset", f); fill(mi, rows, "mission", "missions[0]", f); first = false;
-        const ws = rows.find(r => r.block === "environment" && r.field === "weather_source" && r.note === "nWx"); // weather archive (Open-Meteo), only after the user asked for it
-        if (ws) { mi.environment = Object.assign({}, mi.environment, { weather_source: ws.val, sampling_interval: 3600 }); fields.push({ path: "missions[0].environment.weather_source", r: ws, f }, { path: "missions[0].environment.sampling_interval", r: { st: "derived", val: 3600, src: ws.src, note: "nWx" }, f }); } }
-      const s = empty("sensor"); fill(s, rows, "sensor", p, f); const g = empty("geometry"); fill(g, rows, "geometry", p + ".geometry", f); s.geometry = g;
-      if (f.res.summary.sensorType === "multispectral") { const m = empty("multispectral"); fill(m, rows, "multispectral", p + ".multispectral", f); s.multispectral = m; }
-      if (f.res.summary.sensorType === "thermal_LWIR") { const m = empty("thermal"); fill(m, rows, "thermal", p + ".thermal", f); s.thermal = m; }
+      const rows = oslEval(f), p = "sensors[" + i + "]", S = f.res.summary;
+      if (first) { fill(ds, rows, "dataset", "dataset", f); fill(mi, rows, "mission", "missions[0]", f); first = false; }
+      // mission sub-blocks: from the first sensor of their kind
+      for (const [blk, key] of Object.entries(MSUB)) if (!mi[key] || !Object.keys(mi[key]).length) { const o = {}; fill(o, rows, blk, "missions[0]." + key, f); if (Object.keys(o).length) mi[key] = o; }
+      const s = empty("sensor"); fill(s, rows, "sensor", p, f);
+      const g = empty("geometry"); fill(g, rows, "geometry", p + ".geometry", f); s.geometry = g;
+      if (S.sensorType === "multispectral") { const m = empty("multispectral"); fill(m, rows, "multispectral", p + ".multispectral", f); s.multispectral = m; }
+      if (S.sensorType === "thermal_LWIR") { const m = empty("thermal"); fill(m, rows, "thermal", p + ".thermal", f); s.thermal = m; }
+      if (s.sensor_id) sids.push(s.sensor_id);
+      const fwr = rows.find(r => r.block === "mission" && r.field === "firmware" && filled(r));
+      if (fwr) for (const x of fwr.val) { const c = s.sensor_id || x.component; if (!fw.some(y => y.component === c)) fw.push({ component: c, version: x.version }); }
       out.sensors.push(s); i++;
     }
   } finally { L = L0; }
+  // every sensor of the mission, and the firmware of each (EXIF Software: the camera firmware for DJI)
+  if (sids.length) mi.sensor_ids = [...new Set(sids)];
+  if (fw.length) mi.firmware = fw;
   // processing and products from a loaded processing project (Pix4D .p4d, Metashape doc.xml / chunk.zip)
   const PR = OSLFlight.procRecord((st.logs || []).filter(l => l.L).map(l => l.L));
   if (PR.length) {
@@ -1068,10 +1096,10 @@ function metaBuild(F) {
       metashape: { software: "meta Info/LastSavedSoftwareVersion", steps: "meta <Step>/… of the chunk", photogrammetry_settings: "settings accuracy_*, meta AlignCameras, OptimizeCameras", adjustment_quality: "cameras (transform), markers (reference enabled, frame projections), meta OptimizeCameras/sigma0", output_crs: "chunk reference" } };
     out.processing = PR.map((r, i) => { for (const k of Object.keys(r.processing)) fields.push({ path: "processing[" + i + "]." + k, pr: { log: r.log, source: r.log + ": " + (k === "workflow_id" ? "assigned by the reader, one per project" : (SRCS[r.source] || {})[k] || k) } }); return r.processing; });
     const prods = PR.flatMap(r => r.products.map(p => ({ p, log: r.log })));
-    if (prods.length) out.products = prods.map(({ p, log }, i) => { for (const k of Object.keys(p)) fields.push({ path: "products[" + i + "]." + k, pr: { log, source: log + ": " + (k === "product_type" ? "product present or set to be exported" : k === "crs" ? "reference system of the project" : k === "format" ? "export settings" : k === "vertical_crs" ? "height definition of the project" : "workflow of this project") } }); return Object.assign(empty("product"), p); });
+    if (prods.length) out.products = prods.map(({ p, log }, i) => { for (const k of Object.keys(p)) fields.push({ path: "products[" + i + "]." + k, pr: { log, source: log + ": " + (k === "product_type" ? "product present or set to be exported" : k === "crs" ? "reference system of the project" : k === "format" ? "export settings" : k === "vertical_crs" ? "height definition of the project" : "workflow of this project") } }); return Object.assign(empty("product"), p, p.format ? { format: formatV04(p.format) } : {}); });
   }
-  // v0.3: declared level and modules (geometry is added by the user when the images are processed into a map or model)
-  ds.profile = { C: "core", Q: "quantitative", F: "full" }[st.profile] || "core";
+  // declared level and modules (geometry is added by the user when the images are processed into a map or model); provenance.json is written beside metadata.json
+  ds.profile = PROFILE[st.profile] || "core";
   ds.modules = [...new Set([...groups.values()].map(f => f.res.summary.sensorType).map(x => x === "multispectral" ? "multispectral" : x === "thermal_LWIR" ? "thermal" : null).filter(Boolean))];
   return { out, fields, groups: groups.size, PR };
 }
@@ -1172,7 +1200,7 @@ async function provenanceJSON(F) {
     describes: [{ file: "metadata.json", sha256: await sha256Text(mj), schema_version: OSL_STD.version }, { file: "image_log.csv", sha256: await sha256Text(il), rows: F.length }],
     agents,
     activities: [{ id: "activity:read", type: "metadata_extraction", agent: "software:reader", started_utc: reads[0] || now, ended_utc: now, used: inputs.map(x => x.id), generated: ["metadata.json", "image_log.csv"],
-      parameters: Object.assign({ profile: ({ C: "core", Q: "quantitative", F: "full" })[st.profile] || "core", sensor_groups: B.groups, matched_images: Object.keys(FS.O.images || {}).length }, logsF.length ? { log_matching: "file name, DJI MRK index, MicaSense CaptureId or time" } : {}) }].concat(acts),
+      parameters: Object.assign({ profile: PROFILE[st.profile] || "core", sensor_groups: B.groups, matched_images: Object.keys(FS.O.images || {}).length }, logsF.length ? { log_matching: "file name, DJI MRK index, MicaSense CaptureId or time" } : {}) }].concat(acts),
     inputs: inputs.map(x => JSON.parse(JSON.stringify(x))),
     collections,
     fields,

@@ -2213,7 +2213,7 @@ function derive(result, opts, pending) {
   } else if (info.flirFFF && info.flirFFF.cam) {
     const C = info.flirFFF.cam, R = info.flirFFF.raw;
     S.thermal = { kind: "FLIR radiometric JPEG", parts: { flir: info.flir }, encoding: "radiometric JPEG (FLIR FFF in APP1): " + (R ? (R.kind === "TIFF" ? "16-bit raw" : R.kind) + " thermal image " + R.w + " x " + R.h : "raw thermal image") + ", converted to temperature with the Planck constants of the record", encodingSrc: "APP1:FLIR RawData, CameraInfo",
-      params: { emissivity: r6(C.Emissivity), object_distance_m: r6(C.ObjectDistance), relative_humidity_pct: C.RelativeHumidity != null ? rnd(C.RelativeHumidity * 100, 3) : null, reflected_temperature_c: r2(C.ReflectedApparentTemperature), atmospheric_temperature_c: r2(C.AtmosphericTemperature), ir_window_temperature_c: r2(C.IRWindowTemperature), ir_window_transmission: r6(C.IRWindowTransmission), src: "APP1:FLIR CameraInfo" } };
+      params: { emissivity: r6(C.Emissivity), object_distance_m: r6(C.ObjectDistance), relative_humidity_pct: C.RelativeHumidity != null ? rnd(C.RelativeHumidity * 100, 3) : null, reflected_temperature_c: r2(C.ReflectedApparentTemperature), ambient_temperature_c: r2(C.AtmosphericTemperature), ir_window_temperature_c: r2(C.IRWindowTemperature), ir_window_transmission: r6(C.IRWindowTransmission), src: "APP1:FLIR CameraInfo" } };
     if (C.PlanckR1 != null && C.PlanckB != null) S.thermal.planck = { R1: +num(C.PlanckR1, 8), B: +num(C.PlanckB, 8), F: +num(C.PlanckF, 8), O: C.PlanckO, R2: +num(C.PlanckR2, 8), src: "APP1:FLIR CameraInfo" };
     if (C.CameraTemperatureRangeMin != null) S.thermal.range = [rnd(C.CameraTemperatureRangeMin, 2), rnd(C.CameraTemperatureRangeMax, 2)];
     if (C.PlanckB) D("PeakSpectralSensitivity", rnd(14387.6515 / C.PlanckB, 3), (14387.6515 / C.PlanckB).toFixed(1) + " um", ["APP1:FLIR:PlanckB"], "14387.6515 / PlanckB (ExifTool composite)");
@@ -2247,6 +2247,7 @@ function derive(result, opts, pending) {
   /* thermal TIFFs from converters that do not name themselves (checked: DJI Image Processor 1.7.5 by Miro Rava, float32 LZW; ThermoConverter 1.8 by VantageUAV,
      uint16 Deflate). Both copy Software (camera firmware) and ImageDescription (palette name) from the R-JPEG, and store no measurement parameters. */
   const band = info.band, dSrc = String(V("ImageSource", DJI) || "");
+  S.imageSource = dSrc || null;
   if (!S.thermal && band && /^(TIFF|BigTIFF)$/.test(result.file.type) && /^DJI/i.test(S.make) && (/infrared/i.test(dSrc) || /^(WhiteHot|BlackHot|Arctic|Ironbow\d?|Fulgurite|Hotiron|HotIron|Medical|Rainbow\d?|Tint|GreenHot|RedHot|Lava|Rain)$/i.test(desc0.trim()) || /_T(_tiff)?\.tiff?$/i.test(result.file.name))) {
     const r2_ = x => x == null ? "?" : num(rnd(x, 2)), rng = r2_(band.min) + " … " + r2_(band.max) + (band.mean != null ? " (mean " + r2_(band.mean) + ")" : "");
     const cel = band.kind === "float32" && band.min > -100 && band.max < 2000, copied = /^\d+(\.\d+){2,}$/.test(String(sw0).trim()) ? " Software (" + sw0 + ") and ImageDescription are copied from the camera." : "";
@@ -2291,6 +2292,10 @@ function derive(result, opts, pending) {
   { const g = result.groups.find(x => x.id === "EXIF:GPS"), odd = g ? g.tags.filter(t => /^Tag 0x([89a-f][0-9a-f]{3})$/i.test(t.name)) : [];
     if (odd.length) result.warnings.push({ code: "gps-ifd", text: "EXIF tags in the GPS IFD (" + odd.map(t => t.name.replace("Tag ", "")).join(", ") + "): the writing program put Exif tags there; readers that expect GPS tags ignore them", offset: null }); }
   if (S.thermal && !S.thermal.thermotiff && !S.thermal.band) D("RadiometricJPEG", S.thermal.kind, S.thermal.kind + (S.thermal.params ? " (measurement parameters read; temperatures not computed)" : " (temperatures not computed; use the vendor SDK)"), ["JPEG APP segments"]);
+  /* image_encoding of specification v0.4 (code list of 9 values; the reader recognises five of them from the file structure) */
+  if (S.thermal) { const k = S.thermal.kind || "";
+    S.thermal.code = k === "DJI R-JPEG" ? "rjpeg_dji" : k === "FLIR radiometric JPEG" && S.thermal.encoding ? "rjpeg_flir" : S.thermal.thermotiff || k === "temperature TIFF (converter not named)" ? "tiff32_float_temperature"
+      : /^radiometric TIFF \((FLIR TLinear|MicaSense LWIR)\)$/.test(k) ? "tiff16_scaled_temperature" : k === "thermal TIFF, 16-bit raw counts (FLIR)" ? "tiff16_raw_counts" : null; }
   /* laser rangefinder (DJI XMP): status Normal with distance 0 = no measurement */
   const lrfS = V("LRFStatus", DJI), lrfD = toNum(V("LRFTargetDistance", DJI));
   if (lrfS != null || isNum(lrfD)) {
@@ -2350,10 +2355,22 @@ function derive(result, opts, pending) {
   return S;
 }
 
-/* ---------------------------------------------------------------- OpenSkyLab image_log.csv row (metadata standard v0.2) */
-const IMAGE_LOG_COLUMNS = ["image_id", "sensor_id", "file_name", "timestamp_utc", "lat_deg", "lon_deg", "alt_ellipsoid_m", "alt_rel_m", "roll_deg", "pitch_deg", "yaw_deg", "gimbal_roll_deg",
-  "gimbal_pitch_deg", "gimbal_yaw_deg", "rtk_flag", "sigma_x_m", "sigma_y_m", "sigma_z_m", "speed_x_ms", "speed_y_ms", "speed_z_ms", "exposure_s", "sensor_gain", "band_id",
-  "band_wavelength_nm", "irradiance_dls", "fpa_temp_c", "shutter_flag", "aux"];
+/* ---------------------------------------------------------------- OpenSkyLab image_log.csv row (metadata specification v0.4) */
+const IMAGE_LOG_COLUMNS = ["image_id", "sensor_id", "file_name", "timestamp_utc", "timestamp_source", "lat_deg", "lon_deg", "alt_ellipsoid_m", "alt_takeoff_m", "agl_m", "roll_deg", "pitch_deg", "yaw_deg",
+  "gimbal_roll_deg", "gimbal_pitch_deg", "gimbal_yaw_deg", "rtk_flag", "rtk_flag_vendor", "position_source", "sigma_x_m", "sigma_y_m", "sigma_z_m", "speed_x_mps", "speed_y_mps", "speed_z_mps", "exposure_s",
+  "sensor_gain", "sensor_gain_adjustment", "band_id", "dls_irradiance_uw_cm2_nm", "dls_roll_deg", "dls_pitch_deg", "dls_yaw_deg", "fpa_temp_c", "shutter_flag",
+  "gain_mode", "emissivity", "object_distance_m", "relative_humidity_pct", "reflected_temperature_c", "ambient_temperature_c", "aux"];
+// thermal measurement parameters that image_log.csv carries per image only when they change between the images of a mission (otherwise missions[].thermal)
+const IMAGE_LOG_PER_IMAGE_THERMAL = ["emissivity", "object_distance_m", "relative_humidity_pct", "reflected_temperature_c", "ambient_temperature_c"];
+// rtk_flag of specification v0.4 from the reader's solution state (vendor codes are kept in rtk_flag_vendor)
+const RTK_V04 = { fixed: "fixed", int: "fixed", float: "float", single: "single", none: "none", dgps: "dgnss", dgnss: "dgnss" };
+// timestamp_source of specification v0.4 from the way the reader found UTC
+function timestampSource(src) {
+  if (!src) return "";
+  if (/ - \d+ s\b|leap/i.test(src)) return "corrected";
+  if (/^GPSDateStamp/.test(src)) return "gnss";
+  return "camera_clock";
+}
 function sequoiaIrradiance(b64) {
   let bin; try { bin = typeof atob === "function" ? atob(b64.replace(/\s+/g, "")) : Buffer.from(b64, "base64").toString("latin1"); } catch (e) { return null; }
   if (!bin || bin.length < 28 || bin.length % 28) return null;
@@ -2364,34 +2381,58 @@ function sequoiaIrradiance(b64) {
   const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
   return { n: rec.length, span: (rec[rec.length - 1].t - rec[0].t) / 1e6, ch0: mean(ok.map(r => r.ch0)), ch1: mean(ok.map(r => r.ch1)), rel: mean(ok.map(r => r.ch0 / (r.gain * r.ms))), gains: [...new Set(ok.map(r => r.gain))], times: [...new Set(ok.map(r => r.ms))] };
 }
+// sensor_id of specification v0.4: model and the last four characters of the serial number, with the part of a multi-sensor camera
+// (DJI ImageSource: T thermal, W wide, Z zoom, V visible) or the band of a multispectral camera; without a serial number nothing is proposed
+function sensorIdOf(S) {
+  const model = String(S.model || "").trim().replace(/\s+/g, "-"), ser = String(S.serial || "").replace(/[^0-9A-Za-z]/g, "");
+  if (!model || !ser) return "";
+  const part = ({ InfraredCamera: "T", WideCamera: "W", ZoomCamera: "Z", VisibleCamera: "V" })[S.imageSource] || (S.band && S.band.name ? String(S.band.name).replace(/\s+/g, "") : "");
+  return [model, ser.slice(-4).toUpperCase(), part].filter(Boolean).join("-");
+}
 function imageLog(result) {
   const S = result.summary || {}, out = [];
   const R = (col, value, status, src, note) => out.push({ column: col, value: value == null || value === "" || (typeof value === "number" && !isFinite(value)) ? "" : (typeof value === "number" ? String(rnd(value, 9)) : String(value)), status: (value == null || value === "") && status !== "missing" ? "missing" : status, source: src || "", note: note || "" });
-  R("image_id", "", "missing", "", "manual"); R("sensor_id", "", "missing", "", "manual");
+  R("image_id", "", "missing", "", "manual");
+  const sid = sensorIdOf(S); if (sid) R("sensor_id", sid, "derived", "EXIF:IFD0:Model, " + (S.serialSrc || "SerialNumber"), "sensor-id"); else R("sensor_id", "", "missing", "", "manual");
   R("file_name", S.file, "file", "File:FileName");
   R("timestamp_utc", S.utc ? S.utc.replace(/(\.\d{3})?Z$/, m => m.length > 1 ? m : "Z") : "", S.utc ? "derived" : "missing", S.utcSrc || "EXIF:DateTimeOriginal", S.clockSuspect ? "clock-suspect" : S.utc ? "" : (S.localTime ? "no-tz" : ""));
+  R("timestamp_source", S.utc ? timestampSource(S.utcSrc) : "", "derived", S.utcSrc || "", S.utc ? "ts-source" : "");
   R("lat_deg", S.lat != null ? rnd(S.lat, 8) : "", "file", S.posSrc === "EXIF:GPS" ? "Composite:GPSLatitude (EXIF:GPS)" : S.posSrc || ""); R("lon_deg", S.lon != null ? rnd(S.lon, 8) : "", "file", S.posSrc === "EXIF:GPS" ? "Composite:GPSLongitude (EXIF:GPS)" : S.posSrc || "");
   if (S.altAbs != null) R("alt_ellipsoid_m", S.altAbs, "file", "XMP:drone-dji:AbsoluteAltitude", "check-datum");
   else if (S.altGPS != null) R("alt_ellipsoid_m", S.altGPS, "file", "Composite:GPSAltitude", S.altGPSRef >= 2 ? "sea-level" : /^sensefly$/i.test(S.make) ? "ellipsoid-sensefly" : "gps-alt");
   else R("alt_ellipsoid_m", "", "missing", "", "");
-  R("alt_rel_m", S.altRel, "file", "XMP:drone-dji:RelativeAltitude", "rel-takeoff");
+  R("alt_takeoff_m", S.altRel, "file", "XMP:drone-dji:RelativeAltitude", "rel-takeoff");
   const fl = S.flight || {}, gb = S.gimbal || {}, sp = S.speed || {}, rk = S.rtk || {};
+  // height above the terrain from the laser range finder: only for a near-nadir image, as the slant distance times the cosine of the tilt from nadir
+  const lrfOk = S.lrf && S.lrf.measured && gb.pitch != null && gb.pitch <= -80;
+  if (lrfOk) R("agl_m", rnd(S.lrf.distance * Math.sin(-gb.pitch * Math.PI / 180), 3), "derived", "XMP:drone-dji:LRFTargetDistance, GimbalPitchDegree", "agl-lrf"); else R("agl_m", "", "missing", "", "agl");
   R("roll_deg", fl.roll, "file", fl.roll != null ? fl.src + (fl.src === "XMP:drone-dji" ? ":FlightRollDegree" : ":Roll") : ""); R("pitch_deg", fl.pitch, "file", fl.pitch != null ? fl.src + (fl.src === "XMP:drone-dji" ? ":FlightPitchDegree" : ":Pitch") : ""); R("yaw_deg", fl.yaw, "file", fl.yaw != null ? fl.src + (fl.src === "XMP:drone-dji" ? ":FlightYawDegree" : ":Yaw") : "");
   R("gimbal_roll_deg", gb.roll, "file", gb.roll != null ? gb.src + (gb.src === "XMP:drone-dji" ? ":GimbalRollDegree" : ":CameraRoll") : ""); R("gimbal_pitch_deg", gb.pitch, "file", gb.pitch != null ? gb.src + (gb.src === "XMP:drone-dji" ? ":GimbalPitchDegree" : ":CameraPitch") : ""); R("gimbal_yaw_deg", gb.yaw, "file", gb.yaw != null ? gb.src + (gb.src === "XMP:drone-dji" ? ":GimbalYawDegree" : ":CameraYaw") : "");
-  const st = rk.state, rv = st === "fixed" || st === "int" || st === "float" || st === "single" ? st : "";
-  R("rtk_flag", rv, rv ? "derived" : "missing", rk.src || (rk.gpsStatus ? "XMP:drone-dji:GpsStatus" : ""), rv ? "" : (st === "rtk" ? "rtk-unknown" : "log"));
-  R("sigma_x_m", rk.sx, "file", rk.sx != null ? (rk.sigmaSrc === "XMP:Camera" ? "XMP:Camera:GPSXYAccuracy" : "XMP:drone-dji:RtkStdLon") : "", "sigma-axes"); R("sigma_y_m", rk.sy, "file", rk.sy != null ? (rk.sigmaSrc === "XMP:Camera" ? "XMP:Camera:GPSXYAccuracy" : "XMP:drone-dji:RtkStdLat") : "", "sigma-axes"); R("sigma_z_m", rk.sz, "file", rk.sz != null ? (rk.sigmaSrc === "XMP:Camera" ? "XMP:Camera:GPSZAccuracy" : "XMP:drone-dji:RtkStdHgt") : "", "");
+  const st = rk.state, rv = RTK_V04[st] || "";
+  R("rtk_flag", rv, rv ? "derived" : "missing", rk.src || (rk.gpsStatus ? "XMP:drone-dji:GpsStatus" : ""), rv ? (st === "int" ? "rtk-int" : "") : (st === "rtk" ? "rtk-unknown" : "log"));
+  R("rtk_flag_vendor", rk.flag != null && isFinite(rk.flag) ? rk.flag : "", "file", rk.flag != null ? "XMP:drone-dji:RtkFlag" : "", rk.flag != null ? "" : "vendor");
+  R("position_source", "", "missing", "", "cond-position");
+  R("sigma_x_m", rk.sx, "file", rk.sx != null ? (rk.sigmaSrc === "XMP:Camera" ? "XMP:Camera:GPSXYAccuracy" : "XMP:drone-dji:RtkStdLon") : "", "sigma-axes"); R("sigma_y_m", rk.sy, "file", rk.sy != null ? (rk.sigmaSrc === "XMP:Camera" ? "XMP:Camera:GPSXYAccuracy" : "XMP:drone-dji:RtkStdLat") : "", "sigma-axes"); R("sigma_z_m", rk.sz, "file", rk.sz != null ? (rk.sigmaSrc === "XMP:Camera" ? "XMP:Camera:GPSZAccuracy" : "XMP:drone-dji:RtkStdHgt") : "");
   /* axes: x = east, y = north (as in the template example: speed_x 5.0 at yaw 92.8 deg); DJI X points north, Y east */
-  R("speed_x_ms", sp.y, "file", sp.y != null ? sp.src + (sp.src === "XMP:drone-dji" ? ":FlightYSpeed" : ":SpeedY") : "", "speed-axes"); R("speed_y_ms", sp.x, "file", sp.x != null ? sp.src + (sp.src === "XMP:drone-dji" ? ":FlightXSpeed" : ":SpeedX") : "", "speed-axes"); R("speed_z_ms", sp.z, "file", sp.z != null ? sp.src + (sp.src === "XMP:drone-dji" ? ":FlightZSpeed" : ":SpeedZ") : "", "speed-z");
+  R("speed_x_mps", sp.y, "file", sp.y != null ? sp.src + (sp.src === "XMP:drone-dji" ? ":FlightYSpeed" : ":SpeedY") : "", "speed-axes"); R("speed_y_mps", sp.x, "file", sp.x != null ? sp.src + (sp.src === "XMP:drone-dji" ? ":FlightXSpeed" : ":SpeedX") : "", "speed-axes"); R("speed_z_mps", sp.z, "file", sp.z != null ? sp.src + (sp.src === "XMP:drone-dji" ? ":FlightZSpeed" : ":SpeedZ") : "", "speed-z");
   if (S.exposureTimeDJI != null) R("exposure_s", S.exposureTimeDJI, "derived", "XMP:drone-dji:ExposureTime / 1e6");
   else R("exposure_s", S.exposureTime, "file", S.exposureTime != null ? "EXIF:ExifIFD:ExposureTime" : "");
   if (S.sensorGain) R("sensor_gain", S.sensorGain.value, S.sensorGain.derived ? "derived" : "file", S.sensorGain.src); else R("sensor_gain", "", "missing", "", S.band ? "" : "na");
+  if (S.sensorGainAdj != null) R("sensor_gain_adjustment", S.sensorGainAdj, "file", "XMP:drone-dji:SensorGainAdjustment"); else R("sensor_gain_adjustment", "", "missing", "", S.band ? "" : "na");
   R("band_id", S.band ? S.band.name : "", "file", S.band ? S.band.src : "", S.band ? "" : "na");
-  R("band_wavelength_nm", S.band && S.band.wl != null ? S.band.wl : "", S.band && S.band.wlSrc === "XMP:drone-dji:BandFreq" ? "derived" : "file", S.band ? S.band.wlSrc || "" : "", S.band ? "" : "na");
-  if (S.irradiance) R("irradiance_dls", S.irradiance.value, S.irradiance.unit && S.irradiance.raw !== S.irradiance.value ? "derived" : "file", S.irradiance.src, S.irradiance.unit ? "" : "unit-unknown");
-  else R("irradiance_dls", "", "missing", "", S.band ? "" : "na");
+  if (S.irradiance) R("dls_irradiance_uw_cm2_nm", S.irradiance.value, S.irradiance.unit && S.irradiance.raw !== S.irradiance.value ? "derived" : "file", S.irradiance.src, S.irradiance.unit ? "" : "unit-unknown");
+  else R("dls_irradiance_uw_cm2_nm", "", "missing", "", S.band ? "" : "na");
+  const da = S.dlsAttitude, daSt = da && /rad/.test(da.src) ? "derived" : "file";
+  for (const [c, k, tg] of [["dls_roll_deg", "roll", "Roll"], ["dls_pitch_deg", "pitch", "Pitch"], ["dls_yaw_deg", "yaw", "Yaw"]]) {
+    if (da && da[k] != null && isFinite(da[k])) R(c, rnd(da[k], 4), daSt, da.src === "XMP:Camera" ? "XMP:Camera:Irradiance" + tg : "XMP:DLS:" + tg + " (rad -> deg)");
+    else R(c, "", "missing", "", S.band ? "" : "na");
+  }
   if (S.thermal && S.sensorTemp != null) R("fpa_temp_c", S.sensorTemp, "file", "XMP:Camera:SensorTemperature");
   else R("fpa_temp_c", "", "missing", "", S.thermal ? (S.sensorTempInvalid ? "invalid" : /^DJI|^ThermoTIFF/.test(S.thermal.kind) || S.thermal.thermotiff ? "not-written" : "sdk") : "na"); R("shutter_flag", "", "missing", "", S.thermal ? "sdk" : "na");
+  R("gain_mode", "", "missing", "", S.thermal ? "cond-thermal" : "na");
+  // per-image thermal parameters: read from the image; the export keeps them only when they change between images (otherwise they belong to missions[].thermal)
+  const TP = S.thermal && S.thermal.params;
+  for (const k of IMAGE_LOG_PER_IMAGE_THERMAL) { if (TP && TP[k] != null) R(k, TP[k], "file", TP.src, "cond-thermal"); else R(k, "", "missing", "", S.thermal ? "cond-thermal" : "na"); }
   const aux = [[S.make, S.model].filter(Boolean).join(" "), S.software].filter(Boolean).join("; ");
   R("aux", aux, "file", "EXIF:IFD0:Make, Model, Software");
   return out;
@@ -2423,7 +2464,7 @@ function toCSV(result) {
 }
 
 const OSLMeta = { version: VERSION, parse, derive: (r, o) => derive(r, o, (r.groups.find(g => g.id === "Composite") || { tags: [] }).tags.filter(t => t.name === "ThumbnailImage")), imageLog, toExiftoolJSON, toCSV, solarPosition, jpegQuality,
-  IMAGE_LOG_COLUMNS, csvCell, parseXMLBuiltin, cborDecode, _x509: x509, _tables: { EXIF: EXIF_T, GPS: GPS_T, DJI: DJI_T, MPF: MPF_T, GEOKEY, IPTC1, IPTC2, ICC_TAGS, E } };
+  IMAGE_LOG_COLUMNS, IMAGE_LOG_PER_IMAGE_THERMAL, RTK_V04, timestampSource, sensorIdOf, csvCell, parseXMLBuiltin, cborDecode, _x509: x509, _tables: { EXIF: EXIF_T, GPS: GPS_T, DJI: DJI_T, MPF: MPF_T, GEOKEY, IPTC1, IPTC2, ICC_TAGS, E } };
 G.OSLMeta = OSLMeta;
 if (typeof module !== "undefined" && module.exports) module.exports = OSLMeta;
 })(typeof globalThis !== "undefined" ? globalThis : this);
