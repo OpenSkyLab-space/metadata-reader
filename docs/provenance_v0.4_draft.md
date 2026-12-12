@@ -18,7 +18,7 @@ The metadata stay the core of the specification. Provenance is a thin layer next
 
 | File | Holds |
 |---|---|
-| `metadata.json` | The metadata, as in 0.3, plus one new top-level field `provenance`: the relative path or URL of the provenance record. |
+| `metadata.json` | The metadata of specification v0.4; the element `dataset.provenance` holds the relative path or URL of the provenance record. |
 | `provenance.json` | The provenance record (this draft). One per dataset. |
 
 Keeping provenance in its own file keeps `metadata.json` readable and lets the provenance grow (one activity per processing step) without touching the metadata.
@@ -48,9 +48,11 @@ Related: ISO 19115 `lineage` (`LI_Source`, `LI_ProcessStep`), the STAC processin
 
 | Level | Required |
 |---|---|
-| **Core** | `metadata.json → provenance`; in `provenance.json`: `inputs[]` with SHA-256 of every input file, `agents[]` with the version of every software agent, at least one activity linking inputs to the files it generated (`used`, `generated`). `products[].derived_from` and `products[].checksum` (already Core in 0.3) refer to ids and hashes in this record. |
-| **Quantitative** | additionally `fields[]`: the origin of each value in `metadata.json` (`image`, `derived`, `flight_log`, `manual`, `processing_log`, `calibration`, `field_record`, `external_service`: a value fetched from a web service at the user's request, such as a weather archive, with the service and the request in `source`); one `processing` activity per processing step with its `parameters`, linked to `processing[].workflow_id`. |
-| **Full** | additionally manual changes with `by` and `replaces`, and the publication activity. |
+| **Core** | Nothing: a Core dataset may include a provenance record, but none is required. |
+| **Quantitative** | `dataset.provenance` in `metadata.json`; in `provenance.json`: `inputs[]` with SHA-256 of every input file, `agents[]` with the version of every software agent, and `activities[]`, at least one linking inputs to the files it generated (`used`, `generated`); a documented processing step is one `processing` activity with its `parameters`, linked to `processing[].workflow_id`. `products[].derived_from` and `products[].checksum` refer to ids and hashes in this record. |
+| **Reproducible** | additionally manual changes with `by` and `replaces`, and the publication activity. |
+
+`fields[]`, the origin of each value in `metadata.json` (`image`, `derived`, `flight_log`, `manual`, `processing_log`, `calibration`, `field_record`, `external_service`: a value fetched from a web service at the user's request, such as a weather archive, with the service and the request in `source`), is optional at every level; the reader always writes it.
 
 A file that cannot be hashed (for example over the browser limit) is listed with `sha256: null` and a `note`.
 
@@ -107,11 +109,11 @@ Manual entries are added later by the user or by a processing tool, as further a
 }
 ```
 
-## Changes to the field list for 0.4 (proposal)
+## Elements of specification v0.4 that refer to this record
 
-| Field | Level | Change |
+| Element | Level | Role |
 |---|---|---|
-| `provenance` (top level of `metadata.json`) | C | new: path or URL of `provenance.json` |
+| `dataset.provenance` | Q | path or URL of `provenance.json` (new in v0.4, module Provenance) |
 | `products[].derived_from` | C | unchanged level; its ids are ids of `inputs[]` or `products` in `provenance.json` |
 | `products[].checksum` | C | unchanged; equals the SHA-256 of the product in `provenance.json` |
 | `processing[].workflow_id`, `processing[].steps` | Q | unchanged level; each step corresponds to one `processing` activity |
@@ -119,5 +121,5 @@ Manual entries are added later by the user or by a processing tool, as further a
 ## Open points
 
 - Processing provenance: Pix4Dmapper and Metashape projects are read (see above). OpenDroneMap, PIX4Dmatic and the quality reports (PDF) are still to be examined; the PDF reports are kept as hashed inputs only.
-- Whether `provenance.json` should also be accepted inline (`metadata.json → provenance` as an object) for single-file datasets.
+- Whether `provenance.json` should also be accepted inline (`dataset.provenance` as an object) for single-file datasets.
 - A converter to PROV-O (Turtle / JSON-LD) for repositories that want RDF.

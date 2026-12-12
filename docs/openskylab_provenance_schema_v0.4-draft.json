@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://openskylab.space/files/data/openskylab_provenance_schema_v0.4-draft.json",
   "title": "OpenSkyLab provenance (provenance.json), draft for specification v0.4",
-  "description": "Where the values in metadata.json and the products of a drone dataset come from: input files with SHA-256, the software and people involved, and the activities that link them. Own JSON, mapped to W3C PROV-O (see docs/drafts/provenance_v0.4_draft.md). Core requires inputs, agents and activities; per-field origin is optional.",
+  "description": "Where the values in metadata.json and the products of a drone dataset come from: input files with SHA-256, the software and people involved, and the activities that link them. Own JSON, mapped to W3C PROV-O. The record is linked from dataset.provenance in metadata.json and is required from the quantitative level of the specification v0.4; it must then contain inputs, agents and activities. The origin of each value (fields) is optional.",
   "type": "object",
   "required": [
     "provenance_version",

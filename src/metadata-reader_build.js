@@ -12,6 +12,8 @@ const osl = rd("metadata-reader_osl.js").replace(/\s+$/, "");
 const tx = rd("metadata-reader_t.js").replace(/\s+$/, "");
 const ui = rd("metadata-reader_ui.js").replace(/\s+$/, "");
 const fl = rd("metadata-reader_flight.js").replace(/\s+$/, ""), flui = rd("metadata-reader_flight_ui.js").replace(/\s+$/, "");
+const dc = rd("metadata-reader_datacite.js").replace(/\s+$/, "");
+if (!/^\/\*OSL-DATACITE-START\*\//.test(dc.trim()) || !/\/\*OSL-DATACITE-END\*\/$/.test(dc)) throw new Error("datacite markers missing");
 if (!/^\/\*OSL-FLIGHT-START\*\//.test(fl.trim()) || !/\/\*OSL-FLIGHT-END\*\/$/.test(fl)) throw new Error("flight markers missing");
 if (!/^\/\*OSL-META-READER-START\*\//.test(lib.trim()) || !/\/\*OSL-META-READER-END\*\/$/.test(lib)) throw new Error("lib markers missing");
 
@@ -81,9 +83,9 @@ html = html.replace('<footer id="foot"></footer>', '<footer id="foot">' + (tool 
 if (tool === /<article class="task">|id="tasks"/.test(html) || !/<footer id="foot"><h2>/.test(html)) throw new Error("static tasks/footer not injected");
 
 const script = "<script>\n(() => {\n\"use strict\";\nconst SAMPLES = " + JSON.stringify(tool ? {} : SAMPLES) + ";\nconst FLIGHT = " + JSON.stringify(tool ? {} : FLIGHT) + ";\n" +
-  lib + "\n" + osl + "\n" + fl + "\n" + (tool ? txToolEn : tx) + "\n" + flui + "\n" + (tool ? uiToolEn : ui) + "\n})();\n</script>\n";
+  lib + "\n" + osl + "\n" + fl + "\n" + dc + "\n" + (tool ? txToolEn : tx) + "\n" + flui + "\n" + (tool ? uiToolEn : ui) + "\n})();\n</script>\n";
 if (tool && (/id="lang-cs"|id="samples"|"sample1_|Čtečka metadat|"tasks":|sample flight|samples are synthetic|Sample 6|samplesNote|or a sample/.test(script + html))) throw new Error("tool version still has Czech texts, samples or tasks");
-if (/<\/script/i.test(lib + osl + fl + tx + ui + flui)) throw new Error("</script inside script");
+if (/<\/script/i.test(lib + osl + fl + dc + tx + ui + flui)) throw new Error("</script inside script");
 const out = html.replace(/\s+$/, "") + "\n" + script;
 
 // the parser in the page must be byte-identical to the lib file

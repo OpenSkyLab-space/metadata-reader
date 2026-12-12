@@ -217,7 +217,7 @@ const CASES = [
   ["dji_clock_off.jpg", () => jpeg(tiffBlock([[0x10f, 2, "DJI"], [0x110, 2, "M3M"]], [dto("2030:06:01 13:18:35")], null), xmpPacket(DJINS, { "drone-dji:UTCAtExposure": "2030-06-01T12:00:18.000000" })),
     r => r.summary.tz == null && r.warnings.some(w => w.code === "clock" && /78\.6 min/.test(w.text)) && (r.groups.find(g => g.id === "Derived") || { tags: [] }).tags.some(t => t.name === "LocalMinusUTC" && t.display === "+1:18:35")],
   ["flir_fff.jpg", flirJpeg,
-    r => { const T = r.summary.thermal, P = T && T.params; return T.kind === "FLIR radiometric JPEG" && P.emissivity === 0.97 && P.object_distance_m === 30 && P.reflected_temperature_c === 15 && P.atmospheric_temperature_c === 18 && P.relative_humidity_pct === 60
+    r => { const T = r.summary.thermal, P = T && T.params; return T.kind === "FLIR radiometric JPEG" && P.emissivity === 0.97 && P.object_distance_m === 30 && P.reflected_temperature_c === 15 && P.ambient_temperature_c === 18 && P.relative_humidity_pct === 60
       && T.planck.B === 1400 && T.planck.O === -500 && T.planck.R2 === 0.5 && T.range[0] === -25 && T.range[1] === 150 && /4 x 2/.test(T.encoding)
       && r.groups.some(g => g.id === "APP1:FLIR" && g.tags.some(t => t.name === "CreatorSoftware" && t.value === "SYNTH") && g.tags.some(t => t.name === "FrameRate" && t.value === 9)); }],
   ["thermotiff.tif", () => tiffBlock([[0x10e, 2, TT_DESC], [0x10f, 2, "DJI"], [0x110, 2, "ExampleT"], [0x131, 2, "ThermoTIFF 0.1.0"], [0x102, 3, [32]], [0x153, 3, [3]],
@@ -236,7 +236,7 @@ const CASES = [
     r => { const T = r.summary.thermal; return T && T.kind === "temperature TIFF (ExampleConverter)" && T.thermotiff.version === "3.1" && T.thermotiff.params.ambient_temperature_c === 18 && T.thermotiff.source === "DJI_0002_T.JPG"; }],
   ["dji_rtk_int.jpg", () => jpeg(tiffBlock([[0x10f, 2, "DJI"], [0x110, 2, "ExampleDrone"]], [dto("2030:06:01 12:00:00")], null),
     xmpPacket({ "drone-dji": "http://www.dji.com/drone-dji/1.0/" }, { "drone-dji:RtkFlag": "49", "drone-dji:RtkStdLon": "0.1", "drone-dji:RtkStdLat": "0.1", "drone-dji:RtkStdHgt": "0.2" })),
-    r => r.summary.rtk.state === "int" && M.imageLog(r).find(c => c.column === "rtk_flag").value === "int"],
+    r => { const il = M.imageLog(r), c = k => il.find(x => x.column === k); return r.summary.rtk.state === "int" && c("rtk_flag").value === "fixed" && c("rtk_flag").note === "rtk-int" && c("rtk_flag_vendor").value === "49"; }],
   ["dji_gps_time.jpg", () => jpeg(tiffBlock([[0x10f, 2, "DJI"], [0x110, 2, "ExampleDrone"]], [dto("2030:06:01 14:00:00")], null),
     xmpPacket({ "drone-dji": "http://www.dji.com/drone-dji/1.0/" }, { "drone-dji:UTCAtExposure": "2030-06-01T12:00:18.500000", "drone-dji:RtkFlag": "50" })),
     r => r.summary.utc === "2030-06-01T12:00:00.500Z" && r.summary.tz === 120 && Math.abs(r.summary.clockOffset + 0.5) < 1e-6],

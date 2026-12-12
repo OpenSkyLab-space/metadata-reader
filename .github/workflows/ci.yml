@@ -30,6 +30,18 @@ jobs:
         run: node test/field_regressions_test.js
       - name: Flight reader (synthetic logs)
         run: node test/flight_test.js
+      - name: Specification v0.4 (element table, image_log.csv, value mappings)
+        run: node test/spec_v04_test.js
+      - name: DataCite 4.6 export, validated against the official schema
+        run: |
+          sudo apt-get install -y --no-install-recommends libxml2-utils >/dev/null
+          B=https://raw.githubusercontent.com/datacite/schema/master/source/meta/kernel-4.6
+          mkdir -p /tmp/datacite/include
+          curl -fsSL -o /tmp/datacite/metadata.xsd $B/metadata.xsd
+          for f in xml.xsd datacite-titleType-v4.xsd datacite-contributorType-v4.xsd datacite-dateType-v4.xsd datacite-resourceType-v4.xsd datacite-relationType-v4.xsd datacite-relatedIdentifierType-v4.xsd datacite-funderIdentifierType-v4.xsd datacite-descriptionType-v4.xsd datacite-nameType-v4.xsd datacite-numberType-v4.xsd; do
+            curl -fsSL -o /tmp/datacite/include/$f $B/include/$f
+          done
+          node test/datacite_test.js --xsd /tmp/datacite
       - name: Fuzz tests
         run: |
           node test/metadata-reader_fuzz.js /tmp/samples/*

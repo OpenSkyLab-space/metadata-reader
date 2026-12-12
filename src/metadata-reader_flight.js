@@ -2396,7 +2396,7 @@ function procRecord(logs) {
       photogrammetry_settings: p.photogrammetry_settings || {}, adjustment_quality: p.adjustment_quality || {} };
     if (p.thermal_settings) processing.thermal_settings = p.thermal_settings; if (p.atmospheric_model) processing.atmospheric_model = p.atmospheric_model;
     if (p.source === "thermotiff") { delete processing.photogrammetry_settings; delete processing.adjustment_quality; }
-    if (p.output_crs) processing.output_crs = p.output_crs;
+    // v0.4: the CRS is stated for each product (products[].crs), no longer in processing
     const products = p.products.map(x => Object.assign({ product_type: x.type }, x.format ? { format: x.format } : {}, p.output_crs ? { crs: p.output_crs } : {}, { workflow_id: wf }, p.vertical && /^(DSM|DTM|DEM|point cloud|3D)/.test(x.type) ? { vertical_crs: p.vertical } : {}));
     // which step made which product (Pix4D: by step number; Metashape: by step name)
     const stepOf = x => p.source === "p4d" || p.source === "thermotiff" ? p.steps.find(s => s.order === x.step) : p.steps.find(s => MS_PRODUCT_STEP[x.type] && MS_PRODUCT_STEP[x.type].test(s.id));
@@ -2405,6 +2405,14 @@ function procRecord(logs) {
   });
 }
 /* ---------------------------------------------------------------- values for the OpenSkyLab check taken from the flight logs */
+// timestamp_source of specification v0.4 from the time source the log states: GNSS time, a clock (camera, app, ground station) or GNSS time corrected by the leap seconds
+function tsSource(ts) {
+  if (!ts) return null;
+  if (/leap/i.test(ts)) return "corrected";
+  if (/clock|boot|app\b|phone|tablet|ground-station|device local|receive time|OBC/i.test(ts)) return "camera_clock";
+  if (/GPS|GNSS|RINEX|NMEA|UTC/i.test(ts)) return "gnss";
+  return null;
+}
 function exposureOf(logs, m) { const l = m && m.log && logs.find(x => x.name === m.log); return l ? l.exposures.find(e => e.n === m.n) || null : null; }
 function oslFromFlight(logs, F) {
   logs = (logs || []).filter(Boolean); const out = { mission: {}, images: {} }; if (!F || !logs.length) return out;
@@ -2433,7 +2441,7 @@ function oslFromFlight(logs, F) {
     const p = PR.processing;
     setp("processing.workflow_id", p.workflow_id, "nProcWf"); setp("processing.software", p.software, "nProcSw"); setp("processing.steps", p.steps, "nProc");
     setp("processing.thermal_settings", p.thermal_settings, "nProcTt"); setp("processing.atmospheric_model", p.atmospheric_model, "nProcTt");
-    setp("processing.photogrammetry_settings", p.photogrammetry_settings, "nProc"); setp("processing.adjustment_quality", p.adjustment_quality, "nProc"); setp("processing.output_crs", p.output_crs, "nProcCrs");
+    setp("processing.photogrammetry_settings", p.photogrammetry_settings, "nProc"); setp("processing.adjustment_quality", p.adjustment_quality, "nProc");
     if (PR.products.length) { setp("product.product_type", [...new Set(PR.products.map(x => x.product_type))].join(", "), "nProcProd"); setp("product.crs", p.output_crs, "nProcCrs");
       setp("product.workflow_id", p.workflow_id, "nProcWf"); setp("product.vertical_crs", PR.vertical, "nProc"); }
     if (PR.gcp) { setp("mission.gcp_count", PR.gcp.control, "nProcGcp"); if (PR.gcp.check != null) setp("mission.checkpoint_count", PR.gcp.check, "nProcGcp"); }
@@ -2451,7 +2459,10 @@ function oslFromFlight(logs, F) {
     const ip = e.interp ? "nInterp" : "";   // interpolated from the trajectory: an estimate
     put("timestamp_utc", iso(e.t)); put("lat_deg", e.lat != null ? +e.lat.toFixed(9) : null, ip); put("lon_deg", e.lon != null ? +e.lon.toFixed(9) : null, ip);
     if (e.h != null) { if (ell) put("alt_ellipsoid_m", +(+e.h).toFixed(3), ip); else r._hNote = factOf(l, "fHeight"); }
-    if (e.q && /^(fixed|int|float|single|ppk)$/.test(e.q)) put("rtk_flag", e.q);
+    // rtk_flag of specification v0.4 (none | single | dgnss | float | fixed); a PPK solution says how the position was made, not its quality
+    const RQ = { fixed: "fixed", int: "fixed", float: "float", single: "single", dgps: "dgnss", none: "none" };
+    if (e.q && RQ[e.q]) put("rtk_flag", RQ[e.q]); else if (e.q === "ppk") put("position_source", "PPK");
+    put("timestamp_source", e.t != null ? tsSource(l.timeSource) : null);
     const sx = e.sE != null ? e.sE : e.sH, sy = e.sN != null ? e.sN : e.sH; put("sigma_x_m", sx); put("sigma_y_m", sy); put("sigma_z_m", e.sV);
     out.images[m.image] = { log: m.log, n: e.n, how: m.how, status: m.status, candidates: m.candidates, dt: m.dt, dxy: m.dxy, dz: ell ? m.dz : null, cols: r };
   }
@@ -2484,7 +2495,7 @@ function flightJSON(logs, F) {
     checks: F.checks.map(c => ({ state: c.state, check: c.key, detail: c.det })), matches: F.matches }, null, 2) + "\n";
 }
 
-return { VERSION, VERIFIED, THERMAL_METHOD: TT_METHOD, THERMAL_LIMITS: TT_LIMITS, sniff, parse, combine, geometry, geometryChecks, oslFromFlight, procRecord, agree, sfmAngles, exposuresCSV, flightJSON, LOGNAME, gpsToUtc, ecefToGeo, _internal: { PARSERS, xmlTree, wktInfo, zipList, sanity, verify, versionKey, crc16, crc24, sbfState, ubxScan, BB3_ESC, headingBins, shotKey, djiIndex } };
+return { VERSION, VERIFIED, THERMAL_METHOD: TT_METHOD, THERMAL_LIMITS: TT_LIMITS, sniff, parse, combine, geometry, geometryChecks, oslFromFlight, procRecord, agree, tsSource, sfmAngles, exposuresCSV, flightJSON, LOGNAME, gpsToUtc, ecefToGeo, _internal: { PARSERS, xmlTree, wktInfo, zipList, sanity, verify, versionKey, crc16, crc24, sbfState, ubxScan, BB3_ESC, headingBins, shotKey, djiIndex } };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = OSLFlight;
 /*OSL-FLIGHT-END*/
