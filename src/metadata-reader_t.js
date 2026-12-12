@@ -769,4 +769,9 @@ Object.assign(T.en.on, { "il_ts-source": "gnss = GNSS time, corrected = GPS time
   "il_rtk-int": "RtkFlag 48–49: lower-grade integer solution, written as fixed; the vendor code is in rtk_flag_vendor", "il_vendor": "Position quality code of the manufacturer (DJI RtkFlag)",
   "il_cond-position": "Only when the mission combines positioning modes (e.g. RTK and PPK)", "il_cond-thermal": "Only when the value changes between the images of the mission; otherwise in missions[].thermal",
   "il_sensor-id": "Default sensor identifier: model and the last four characters of the serial number" });
-
+Object.assign(T.cs, { dcH: "DataCite 4.6", dcPubL: "Repozitář (Publisher)", dcPubPh: "např. Zenodo", dcXml: "Stáhnout datacite.xml", dcJson: "Stáhnout datacite.json (REST API)",
+  dcNote: "Záznam DataCite Metadata Schema 4.6 z metadata.json podle mapovací tabulky specifikace. <b>Publisher</b> není prvkem specifikace: je to repozitář, do kterého datovou sadu ukládáte. Chybějící údaje (DOI před uložením, název, autoři…) jsou zapsány standardními hodnotami DataCite, např. (:tba), a vypsány níže. JSON je pro REST API DataCite: bez \"event\" vytvoří DOI jen jako koncept. Nic se neodesílá.",
+  dcWarnH: n => "Před nahráním zkontrolujte (" + n + "):", dcWarn0: "Záznam DataCite nemá žádná upozornění." });
+Object.assign(T.en, { dcH: "DataCite 4.6", dcPubL: "Repository (Publisher)", dcPubPh: "e.g. Zenodo", dcXml: "Download datacite.xml", dcJson: "Download datacite.json (REST API)",
+  dcNote: "A DataCite Metadata Schema 4.6 record from metadata.json, following the specification's mapping table. <b>Publisher</b> is not an element of the specification: it is the repository you deposit the dataset in. Missing values (the DOI before deposit, title, creators…) are written as DataCite standard values such as (:tba) and listed below. The JSON is for the DataCite REST API: without \"event\" it creates the DOI as a draft only. Nothing is uploaded.",
+  dcWarnH: n => "Check before upload (" + n + "):", dcWarn0: "The DataCite record has no warnings." });

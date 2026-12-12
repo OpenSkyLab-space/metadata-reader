@@ -44,7 +44,7 @@ const stChipR = r => isEst(r) ? chip("s-derived", "≈", t("st_estimate")) : stC
 const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 /* ---------------------------------------------------------------- state */
-const st = { tab: "ov", cur: -1, files: [], raw: false, q: "", profile: "C", oslF: "all", H: null, priv: false, open: {}, bsel: -1 };
+const st = { publisher: (() => { try { return localStorage.getItem("osl-publisher") || ""; } catch (e) { return ""; } })(), dcWarn: null, tab: "ov", cur: -1, files: [], raw: false, q: "", profile: "C", oslF: "all", H: null, priv: false, open: {}, bsel: -1 };
 let uid = 0;
 const tagIndex = r => { const ix = new Map(); for (const g of r.groups) for (const tg of g.tags) { if (!ix.has(tg.name)) ix.set(tg.name, []); ix.get(tg.name).push({ g: g.id, t: tg }); } return ix; };
 function tv(e, name, re) { if (!e.ix) e.ix = tagIndex(e.res); const a = e.ix.get(name); if (!a) return undefined; for (const x of a) if (!re || re.test(x.g)) return x.t.value; return undefined; }
@@ -865,7 +865,22 @@ function ttBox() {
 }
 function exportBox() {
   const F = batchFiles(); if (!F.length) return "";
-  return '<h3 class="sub" id="exportH">' + esc(t("expH")) + '</h3><p class="note small">' + esc(t("expIntro", F.length, flightState().logs.length)) + '</p><div class="toolbar"><button class="btn primary" id="x-rep">' + esc(t("expRep")) + '</button><button class="btn" id="x-mj">' + esc(t("expMj")) + '</button><button class="btn" id="x-pv">' + esc(t("expPv")) + '</button><button class="btn" id="x-il">' + esc(t("expIl")) + '</button><button class="btn" id="x-cam">' + esc(t("expCam")) + '</button><button class="btn" id="x-p4d">' + esc(t("expP4d")) + '</button><button class="btn" id="x-odm">' + esc(t("expOdm")) + '</button><button class="btn" id="x-gj">' + esc(t("expGj")) + '</button><button class="btn" id="x-fp">' + esc(t("expFp")) + '</button></div><p class="note small">' + t("expNote") + t("pvNote") + "</p>";
+  return '<h3 class="sub" id="exportH">' + esc(t("expH")) + '</h3><p class="note small">' + esc(t("expIntro", F.length, flightState().logs.length)) + '</p><div class="toolbar"><button class="btn primary" id="x-rep">' + esc(t("expRep")) + '</button><button class="btn" id="x-mj">' + esc(t("expMj")) + '</button><button class="btn" id="x-pv">' + esc(t("expPv")) + '</button><button class="btn" id="x-il">' + esc(t("expIl")) + '</button><button class="btn" id="x-cam">' + esc(t("expCam")) + '</button><button class="btn" id="x-p4d">' + esc(t("expP4d")) + '</button><button class="btn" id="x-odm">' + esc(t("expOdm")) + '</button><button class="btn" id="x-gj">' + esc(t("expGj")) + '</button><button class="btn" id="x-fp">' + esc(t("expFp")) + '</button></div><p class="note small">' + t("expNote") + t("pvNote") + "</p>" + dcBox();
+}
+// DataCite 4.6 (XML for upload, JSON for the DataCite REST API) from metadata.json; Publisher = the repository, entered here
+const DC_REPOS = ["Zenodo", "Figshare", "Dryad", "Mendeley Data", "OSF", "PANGAEA", "B2SHARE"];
+function dcBox() {
+  const W = st.dcWarn;
+  return '<h3 class="sub" id="dcH">' + esc(t("dcH")) + '</h3><div class="toolbar dc"><label for="dc-pub" class="small">' + esc(t("dcPubL")) + '</label><input id="dc-pub" list="dc-repos" autocomplete="off" value="' + esc(st.publisher || "") + '" placeholder="' + esc(t("dcPubPh")) + '"><datalist id="dc-repos">' + DC_REPOS.map(r => '<option value="' + esc(r) + '"></option>').join("") +
+    '</datalist><button class="btn" id="x-dcx">' + esc(t("dcXml")) + '</button><button class="btn" id="x-dcj">' + esc(t("dcJson")) + '</button></div><p class="note small">' + t("dcNote") + "</p>" +
+    (W && W.length ? '<div class="callout"><p>' + esc(t("dcWarnH", W.length)) + '</p><ul class="plain small">' + W.map(x => "<li>" + esc(x) + "</li>").join("") + "</ul></div>" : W ? '<p class="note small">' + esc(t("dcWarn0")) + "</p>" : "");
+}
+function dcExport(kind) {
+  const meta = metaBuild(batchFiles()).out, opts = { publisher: (st.publisher || "").trim() };
+  const r = kind === "xml" ? OSLDataCite.toXML(meta, opts) : OSLDataCite.toJSON(meta, opts);
+  st.dcWarn = r.warnings;
+  if (kind === "xml") download("datacite.xml", r.xml, "application/xml"); else download("datacite.json", JSON.stringify(r.json, null, 2) + "\n", "application/vnd.api+json");
+  renderOSL(); // shows what to check before upload
 }
 const B_n = () => batchFiles().length;
 
@@ -1262,6 +1277,8 @@ function bind() {
     else if (b.id === "x-fp") download("footprints.geojson", footprintsGeo(batchFiles()), "application/geo+json");
     else if (b.id === "x-rep") download("flight_report.html", reportHTML(), "text/html;charset=utf-8");
     else if (b.id === "x-mj") download("metadata.json", metadataJSON(batchFiles()), "application/json");
+    else if (b.id === "x-dcx") dcExport("xml");
+    else if (b.id === "x-dcj") dcExport("json");
     else if (b.id === "x-pv") { b.disabled = true; provenanceJSON(batchFiles()).then(s => download("provenance.json", s, "application/json")).finally(() => { b.disabled = false; }); }
     else if (b.id === "x-jall") download("exiftool_style.json", M.toExiftoolJSON(batchFiles().map(f => f.res)), "application/json");
   });
@@ -1273,6 +1290,7 @@ function bind() {
   document.addEventListener("input", x => {
     if (x.target.id === "hsl") { st.H = +x.target.value; updGsd(); }
     if (x.target.id === "q") { st.q = x.target.value; renderGroups(); }
+    if (x.target.id === "dc-pub") { st.publisher = x.target.value; st.dcWarn = null; try { localStorage.setItem("osl-publisher", st.publisher); } catch (e) { /* storage blocked */ } }
   });
   let rz = 0; const ro = new ResizeObserver(() => { cancelAnimationFrame(rz); rz = requestAnimationFrame(() => { if (st.tab === "ov") drawLocatorWithH(); if (st.tab === "batch") { drawTrack(); drawAlt(); } if (st.tab === "flt") drawFlight(); }); });
   ro.observe($(".main"));
